@@ -79,8 +79,8 @@ jobs:
           # Fallback if shards.json is missing or the id does not resolve: a ~1 GB
           # stable Geofabrik extract.
           FALLBACK_ID="europe/austria"
-          FALLBACK_PBF="https://download.geofabrik.de/europe/austria-latest.osm.pbf"
-          FALLBACK_MD5="https://download.geofabrik.de/europe/austria-latest.osm.pbf.md5"
+          FALLBACK_PBF="https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf"
+          FALLBACK_MD5="https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf.md5"
 
           SHARDS_JSON="tools/osm-world/shards.json"
           id="$SHARD_ID_INPUT"
