@@ -70,6 +70,17 @@ jobs:
           # No lockfile to key a cache on, and matrix jobs would race to save one.
           enable-cache: false
 
+      # The shard workflows' setup-job preflight, run here too so a cheap canary
+      # dispatch exercises it. Without shards.json `pick shard` falls back to Austria.
+      - name: shard URLs still match Geofabrik's index
+        run: |
+          set -euo pipefail
+          if [ -f tools/osm-world/shards.json ]; then
+            python3 tools/osm-world/ci/check-shard-urls.py
+          else
+            echo "no shards.json; nothing to check"
+          fi
+
       - name: pick shard
         id: pick
         env:

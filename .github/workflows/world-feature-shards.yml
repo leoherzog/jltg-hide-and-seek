@@ -99,6 +99,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "count=$(jq 'length' matrix.json)" >> "$GITHUB_OUTPUT"
 
+      # Geofabrik moves extracts; a moved URL otherwise fails its shard hours into the
+      # wave, where no retry can fix it. An unreachable index warns and passes:
+      # Geofabrik blocks some runners, and one blocked setup job must not cost the wave.
+      - name: shard URLs still match Geofabrik's index
+        run: python3 tools/osm-world/ci/check-shard-urls.py
+
       - name: summary
         run: |
           echo "### world-feature-shards" >> "$GITHUB_STEP_SUMMARY"

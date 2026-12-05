@@ -20,6 +20,9 @@
 #     world/*.fgb the new live manifest no longer names.
 # A failed cleanup turns the run red but never blocks or undoes a publish.
 #
+# A run that fails only on shard builds is re-run on fresh runners, up to 4 attempts,
+# by world-rebuild-retry.yml: Geofabrik refuses connections from some runners for hours.
+#
 # Admin builds from the newest Overture release, gated by its probes, because
 # Overture prunes old releases and a pin fails within months. If the admin build
 # fails, the merge proceeds against the build already under admin/ and the run goes

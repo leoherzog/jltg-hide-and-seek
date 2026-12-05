@@ -1,0 +1,77 @@
+# .github/workflows/world-rebuild-retry.yml — when a world-rebuild fails only on shard
+# builds, re-run those jobs on fresh runners, up to 4 attempts in all.
+#
+# Geofabrik refuses connections from some Actions runners for hours at a time. The
+# 2026-12-04 rebuild lost 23 shard jobs that way and its fresh run 21; each
+# hand-started "re-run failed jobs" moved them to new runners and cleared nearly all
+# (24 → 2, 21 → 2 → 0). This does that by itself. tools/osm-world/ci/
+# rerun-failed-shards.sh holds the logic and its header the full rules; in short:
+#
+#   - It retries only when every failed job is a shard build. A failure in setup
+#     (where check-shard-urls.py catches a moved Geofabrik URL), admin, transit or the
+#     merge needs a person, and re-running it would only repeat it.
+#   - One job watches one attempt, then dispatches this workflow to watch the next.
+#     A re-run started with the GITHUB_TOKEN cannot be relied on to raise
+#     `workflow_run`, so the chain carries itself; the run_attempt == 1 guard keeps
+#     a `workflow_run` that does arrive from doubling it.
+#   - Re-running a run by hand takes over: the watcher sees a newer attempt and
+#     stands down.
+#
+# Red here means the rebuild needs a person: retries ran out, or something other than
+# a shard build failed. Green means it succeeded, was handed on, or was stopped by hand.
+#
+# Dispatch by hand with dry_run to see what it would do to a run without touching it.
+
+name: world-rebuild-retry
+
+on:
+  workflow_run:
+    workflows: [world-rebuild]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "world-rebuild run id"
+        required: true
+      attempt:
+        description: "Run attempt to watch (default: the run's current attempt)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Report what would happen; re-run and dispatch nothing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  actions: write   # gh run rerun, gh workflow run
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+        || (github.event.workflow_run.conclusion == 'failure'
+            && github.event.workflow_run.run_attempt == 1) }}
+    runs-on: ubuntu-latest
+    # The script hands over to a fresh watcher after 5 h of waiting
+    # (MAX_WAIT_SECONDS), then may cool down 10 min before a re-run.
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: re-run failed shard jobs, or stand down
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # The ref this workflow runs from, so the next watcher runs the same file.
+          WATCHER_REF: ${{ github.ref_name }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+          ATTEMPT: ${{ inputs.attempt || github.event.workflow_run.run_attempt }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          set -euo pipefail
+          args=(--run-id "$RUN_ID")
+          if [ -n "$ATTEMPT" ]; then args+=(--attempt "$ATTEMPT"); fi
+          if [ -n "$DRY_RUN" ]; then args+=(--dry-run); fi
+          bash tools/osm-world/ci/rerun-failed-shards.sh "${args[@]}"

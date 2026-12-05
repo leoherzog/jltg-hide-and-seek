@@ -742,7 +742,7 @@ are identical, and so is a re-run of the merge.
 
 ## CI
 
-Seven workflows. All take `workflow_dispatch`, and `world-rebuild.yml` also runs
+Eight workflows. All take `workflow_dispatch`, and `world-rebuild.yml` also runs
 monthly, at 06:00 UTC on the 3rd. All use `max-parallel` 20 and `fail-fast: false`, and
 fail loudly rather than quietly skipping when `shards.json` is missing or the `R2_*`
 secrets are unset.
@@ -750,6 +750,13 @@ secrets are unset.
 The monthly rebuild builds admin from the newest Overture release, because a pin fails
 once Overture prunes it. If that build fails, the merge uses the previous `admin/` build
 and the run goes red. A failed shard wave or transit build stops the merge.
+
+Geofabrik refuses connections from some runners for hours (`DESIGN.md` §Measured constants),
+so a rebuild that fails **only on shard builds** is re-run automatically on fresh
+runners by `world-rebuild-retry.yml`, up to 4 attempts in all. Any other failed job
+stops the retries for a person to look at; so does re-running the run by hand, which
+the watcher takes as a person stepping in. A red `world-rebuild-retry` run is the
+signal: retries ran out, or something other than a shard failed.
 
 | workflow | what | matrix | timeout | R2 prefix | status |
 | --- | --- | --- | ---: | --- | --- |
@@ -760,6 +767,7 @@ and the run goes red. A failed shard wave or transit build stops the merge.
 | `world-merge.yml` | shards + admin + transit → the world | 36 layers + N bands + 3 | 350 min max | `world/` | dispatched, run 32599689118, which published the live world |
 | `world-rebuild.yml` | shards → prune, admin, transit → merge | calls the other five, plus `prune-shards` | — | prunes `shards/` | monthly; dispatched as run 34764355451, 248/248 jobs green, before `prune-shards` and `release: latest` existed |
 | `world-canary.yml` | one ~1 GB shard, full pipeline, re-measures a runner | 1 job | 90 min | none: output is a workflow artifact | — |
+| `world-rebuild-retry.yml` | re-runs a failed rebuild's shard jobs on fresh runners; logic in `ci/rerun-failed-shards.sh` | 1 job per attempt watched | 330 min | none | added 2026-12-05; its re-run, dispatch and hand-over paths were tested against a stand-in `gh`, its decisions in `--dry-run` against real runs |
 
 Shard-run evidence is in `DESIGN.md` §Phase 4 Result.
 
@@ -777,7 +785,8 @@ Shard-run evidence is in `DESIGN.md` §Phase 4 Result.
 | `--clip-region cover-geometries/<id>.geojson` | density builds | hard error if the geometry file is missing, **resolved before the download** so a bad `--id` costs no transfer |
 | `--unlink-source` | feature builds | deletes the raw extract once stage 1's intermediate exists, which keeps africa's 7.90 GB under runner disk; `build.py` refuses the flag when density would run, since stage 4 reads the raw extract |
 | `--unlink-source` with **no** stage-1 intermediate | an `--only` selection naming no feature layer, with density skipped or absent, e.g. `--only density --skip-density --unlink-source` | the deletion log says `no selected stage reads the raw extract`; same gate: it deletes only what nothing left to run will open |
-| retries | every shard | wrap the whole per-shard call and are a full re-download + rebuild, not a resume: `build-shard.sh` clears its work dir and passes `--force` |
+| `check-shard-urls.py` | both shard workflows' setup jobs, and the canary | every `pbf_url`/`md5_url` must equal Geofabrik's live index for that id, or setup fails before any download; `--fix` rewrites the drifted URLs in place. An index it cannot fetch is a warning, not a failure, because Geofabrik blocks some runners |
+| retries | every shard | wrap the whole per-shard call and are a full re-download + rebuild, not a resume: `build-shard.sh` clears its work dir and passes `--force`. They run on the same runner, so they rarely beat a Geofabrik block; `world-rebuild-retry.yml` re-runs failed jobs on new runners |
 
 **A failed shard says why.** `/usr/bin/time -v` writes its resource report to its own
 stderr, which is the same fd as the child's, so `2> time.log` would swallow build.py's

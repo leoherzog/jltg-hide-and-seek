@@ -99,6 +99,21 @@ RSS law still governs shard sizing.
   Shell scripts resolve the redirect once, fetch the dated pbf and its dated `.md5`, and
   compare hashes by hand, never `md5sum -c`, since the sidecar names the dated file.
   `build.py`'s `expected_md5` follows redirects and compares the hash only.
+- **Geofabrik moves extracts.** Between the November and December 2026 rebuilds every
+  extract moved into a folder named after itself (`europe/andorra-latest.osm.pbf` →
+  `europe/andorra/andorra-latest.osm.pbf`). The old paths 301 to the new ones (over
+  plain `http`), except `us/us-virgin-islands`, which 404'd hours into the 2026-12-04
+  rebuild. `shards.json` copies its URLs from the index, so it drifts silently;
+  `ci/check-shard-urls.py` compares it with the live index in each shard workflow's
+  setup job and `--fix` rewrites only the drifted URLs.
+- **Geofabrik blocks some runners.** It refuses TCP connections (`curl: (7) Failed to
+  connect`) from some GitHub runners for hours, and throttles others: canada took
+  3 h 54 min to download on 2026-12-04 against 38 min a month earlier. The 2026-12-04
+  rebuild lost 23 shard jobs to refusals and its fresh run 21. The 10-second in-job
+  retry, on the same runner, cleared 2 of ~31; re-running the failed jobs, which lands
+  them on new runners, cleared nearly all (24 → 2; 21 → 2 → 0).
+  `world-rebuild-retry.yml` does that automatically, up to 4 attempts, and only when
+  every failed job is a shard build.
 
 ---
 
