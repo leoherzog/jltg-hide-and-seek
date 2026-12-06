@@ -56,14 +56,14 @@ block; it is built from `state.report` in memory.
 | `gtfs/merge.js` | worker | `mergeFeeds`, `mergeOrder`, `feedSourceRows`, `MERGE_TABLES`, `NAMESPACED_COLUMNS` — table-level merge of several feeds into one `Feed` |
 | `gtfs/service.js` | worker | `dayTypes`, `buildServiceDay`, `clusterStations`, `noServiceDates`, `busiestDay` (the one implementation of "the day this report is about" — see the service-day layer), `s1BestDirGaps` (best route-direction median headway per stop, read by `gtfs/network.js`'s `s1DayMetrics` and by `buildServiceDay`) |
 | `gtfs/raptor.js` | worker | `raptor`, `raptorReverse`, `buildJourney` |
-| `gtfs/network.js` | worker | `zoneCover`, `buildZones`, `networkMetrics`, `routeHeadways`, `radarLiveness`. `networkMetrics`, `s1DayMetrics` and `buildZones` take a trailing `inPlay: string[]|null`; the metrics memo key gains `in:<length>:<stableHash(join(','))>`, or the literal `'all'` when `inPlay` is null, which keeps a no-override run on its original key. `inPlayForDay` is the one place the per-day intersection is written; it falls back to the whole day when the intersection is empty. |
+| `gtfs/network.js` | worker | `zoneCover`, `buildZones`, `networkMetrics`, `routeHeadways`, `radarLiveness`, and for Expansion Pack Vol. 1 only `stationClearance(feed, stopIds, border, clearanceM)` with its bounds `CLEARANCE_MIN_CELL_M`, `CLEARANCE_MAX_CELLS` and `CLEARANCE_MAX_TESTS` (`worker.js` calls it only with the flag on; it returns a `StationClearance` or `null`, see the Inference layer). `networkMetrics`, `s1DayMetrics` and `buildZones` take a trailing `inPlay: string[]|null`; the metrics memo key gains `in:<length>:<stableHash(join(','))>`, or the literal `'all'` when `inPlay` is null, which keeps a no-override run on its original key. `inPlayForDay` is the one place the per-day intersection is written; it falls back to the whole day when the intersection is empty. |
 | `gtfs/infer.js` | worker | `inferHub`, `inferBorder`, `inferGameSize`, `travelTimeSamples`, `gtfsQuestionFacts`, `excludedStopSet`, `inPlayStopIds`, `hubRun`, `suggestBorder`. `hubRun(feed, day, originId, departS)` is the **one** memoised forward RAPTOR from the run's origin (`s1Cache` key `raptor:<dayKey>:<origin>:<departS>`), shared by `inferBorder`, `s1DayMetrics` and `suggestBorder`. `gtfs/network.js` imports `hubRun` and `gtfs/infer.js` imports `networkMetrics`: a **function-body-only** cycle that ESM hoisting resolves, commented at both imports. Do not add a top-level use on either side. |
 | `osm/flatgeobuf.js` | worker | `FlatGeobufReader`, `levelBounds`, `nodeCount`, `GEOMETRY_TYPE`. Pure transport: reads a FlatGeobuf over HTTP Range, knows nothing about parks. |
 | `osm/worldfile.js` | worker | `openWorld`, `worldPois`, `worldCount`, `worldDensity`, `worldAdminAreas`, `worldTransitRoutes`, `adminAreasAt`, `featuresToPois`, `representativeFromGeometry`, `worldProvenance`, `worldStatsLine`, `worldLayerRecord`, `worldSnapshot` |
-| `osm/geodata.js` | worker | `GEO_CATEGORIES`, `CAR_STREET_SELECTOR`, `FOOT_WAY_SELECTOR`, `LOW_STREETVIEW_COUNTRIES`, `collectGeodata`, `buildPoiIndex`, `zoneInventory`, `adminInfo`, `curseCounts`, `legalEndgameSpots`, `emptyGeoData(bbox)`. Only `GEO_CATEGORIES` and `LOW_STREETVIEW_COUNTRIES` cross into `rules/audit.js`; `CAR_STREET_SELECTOR` is the `car_street` entry's own `selector` (declared above the table so it can be), so audit reads it through `GEO_CATEGORIES` like every other category. Also the gated Expansion Pack Vol. 1 tables `EXPANSION_CURSE_FROM_CATEGORY`, `EXPANSION_CURSE_SUMS`, `EXPANSION_CURSE_PREDICATE_MAP` and `EXPANSION_CURSE_PREDICATE_SELECTORS`, read **only** when `collectGeodata`'s `opts.expansionVol1` is true (threaded into `curseCounts` as a hook); none of them crosses into `rules/audit.js`, which reads the merged rows out of `geo.curseCounts`. See the OSM layer, "Expansion predicates". |
+| `osm/geodata.js` | worker | `GEO_CATEGORIES`, `CAR_STREET_SELECTOR`, `FOOT_WAY_SELECTOR`, `LOW_STREETVIEW_COUNTRIES`, `collectGeodata`, `buildPoiIndex`, `zoneInventory`, `adminInfo`, `curseCounts`, `legalEndgameSpots`, `emptyGeoData(bbox)`. Only `GEO_CATEGORIES` and `LOW_STREETVIEW_COUNTRIES` cross into `rules/audit.js`; `CAR_STREET_SELECTOR` is the `car_street` entry's own `selector` (declared above the table so it can be), so audit reads it through `GEO_CATEGORIES` like every other category. Also the gated Expansion Pack Vol. 1 tables `EXPANSION_CURSE_FROM_CATEGORY`, `EXPANSION_CURSE_SUMS`, `EXPANSION_CURSE_PREDICATE_MAP`, `EXPANSION_CURSE_PREDICATE_SELECTORS`, `EXPANSION_CURSE_WORLD_LAYERS`, `EXPANSION_CURSE_FALLBACKS` and `EXPANSION_CURSE_LAYER_SELECTORS`, read **only** when `collectGeodata`'s `opts.expansionVol1` is true (threaded into `curseCounts` as a hook); none of them crosses into `rules/audit.js`, which reads the merged rows out of `geo.curseCounts` and their sources out of `geo.curseSources`. See the OSM layer, "Expansion predicates". |
 | `osm/synth.js` | worker | `synthesizeFeedZip` plus the frozen `SYNTH_*` assumption constants (`SYNTH_MODE_ROUTE_TYPE`, `SYNTH_MODE_SPEED_KMH`, `SYNTH_MODE_HEADWAY_S`, `SYNTH_DWELL_S`, `SYNTH_SERVICE_WINDOW_S`, `SYNTH_TEMPLATE_ANCHOR_S`, `SYNTH_CALENDAR_DAYS`, `SYNTH_FALLBACK_ASOF`, `SYNTH_CLUSTER_NAME_M`, `SYNTH_CLUSTER_ANY_M`, `SYNTH_HEADWAY_MIN_S`, `SYNTH_HEADWAY_MAX_S`), quoted by `rules/catalogue.js`'s three `osm_synth_*` INTERPRETATIONS rows in both `text` and `data` — move a constant and re-sync both. Pure and synchronous: `worldTransitRoutes` output + the drawn ring + `asOf` → a byte-deterministic GTFS zip (`Uint8Array`) the **untouched** `loadFeed` accepts, plus prose notes. Imported DYNAMICALLY by `worker.js` only for a `kind:'osm'` source. Harness: `node tools/test-synth.mjs`, network-free. |
-| `rules/catalogue.js` | worker+main | `QUESTIONS`, `CURSES`, `INTERPRETATIONS`, `catalogueFor`, and the Expansion Pack Vol. 1 data `EXPANSION_CURSES` (50 `CurseDef` rows with the expansion fields), `EXPANSION_INTERPRETATIONS` (the `INTERPRETATIONS` row shape and lead rules, ids disjoint from the base list's), `EXPANSION_DECK` (the pack's and the base deck's card counts; the one home of every pack number a house rule or the guide prints), `EXPANSION_DISTANCE_GATES` and `VOL1_GATE_RARE_SHARE`. The base `C()` factory, `CURSES`, `INTERPRETATIONS` and their assertions are untouched by the pack, which has its own factory and its own assertion block. Frozen data importing nothing but `lib/core.js`, so `render/deck.js` and `render/strategy.js` read it on the main thread. The size table lives in `gtfs/network.js` as `S1_SIZE_PARAMS`, the radar radii as `S1_RADAR_MILES`. `INTERPRETATIONS`' `map_border_derivation` row is plain data: `text` is the `'reach'` sentence and `byDerivation` holds `{option: '…the box you set on the landing map, with no padding…'}`; `buildProvenance` picks between them. A `text` that became a callback would break every main-thread reader that treats this file as data. Also `THERMO_DEGENERATE_SHARE`. `INTERPRETATIONS` rows may carry `lead`, `byDerivationLead`, `groups` and `data`; `CURSES` rows carry `test`. All plain data. |
-| `rules/audit.js` | worker | `answerSignature`, `survivalFractions`, `globalQuestionOrder`, `auditQuestions`, `auditCurses`, `auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics)`, `questionCategories`. `auditExpansionCurses` is a **sibling**, not a mode of `auditCurses`: it returns one `CurseAudit` per `EXPANSION_CURSES` row, in that order, each carrying the four expansion fields, and `worker.js` calls it only when `Options.expansionVol1` is true. `auditCurses`' signature and output are unchanged. |
+| `rules/catalogue.js` | worker+main | `QUESTIONS`, `CURSES`, `INTERPRETATIONS`, `catalogueFor`, and the Expansion Pack Vol. 1 data `EXPANSION_CURSES` (50 `CurseDef` rows with the expansion fields), `EXPANSION_INTERPRETATIONS` (the `INTERPRETATIONS` row shape and lead rules, ids disjoint from the base list's), `EXPANSION_DECK` (the pack's and the base deck's card counts; the one home of every pack number a house rule or the guide prints), `EXPANSION_DISTANCE_GATES`, `VOL1_GATE_RARE_SHARE`, and Hide-And-Seek-Ception's `EXPANSION_STATION_CLEARANCE` (the two printings), `VOL1_STATION_CLEARANCE_M` (the shorter, in metres) and `VOL1_CLEAR_GROUND_RARE_SHARE`. The base `C()` factory, `CURSES`, `INTERPRETATIONS` and their assertions are untouched by the pack, which has its own factory and its own assertion block. Frozen data importing nothing but `lib/core.js`, so `render/deck.js` and `render/strategy.js` read it on the main thread. The size table lives in `gtfs/network.js` as `S1_SIZE_PARAMS`, the radar radii as `S1_RADAR_MILES`. `INTERPRETATIONS`' `map_border_derivation` row is plain data: `text` is the `'reach'` sentence and `byDerivation` holds `{option: '…the box you set on the landing map, with no padding…'}`; `buildProvenance` picks between them. A `text` that became a callback would break every main-thread reader that treats this file as data. Also `THERMO_DEGENERATE_SHARE`. `INTERPRETATIONS` rows may carry `lead`, `byDerivationLead`, `groups` and `data`; `CURSES` rows carry `test`. All plain data. |
+| `rules/audit.js` | worker | `answerSignature`, `survivalFractions`, `globalQuestionOrder`, `auditQuestions`, `auditCurses`, `auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics, vol1 = null)`, `questionCategories`. `auditExpansionCurses` is a **sibling**, not a mode of `auditCurses`: it returns one `CurseAudit` per `EXPANSION_CURSES` row, in that order, each carrying the four expansion fields, and `worker.js` calls it only when `Options.expansionVol1` is true. Its trailing `vol1` is `{ stationClearance }` from `worker.js`, a `StationClearance` or null; with `vol1` omitted, or no measurement in it, Hide-And-Seek-Ception is kept as not evaluated. `auditCurses`' signature and output are unchanged. |
 | `rules/score.js` | worker | `ramp`, `rramp`, `plateau`, `tenths`, `scoreFitness`, `fitnessCaps`, `scoreZones`, `rankZones`, `selectDossiers`, `deriveFindings`, `deriveRecommendations`, `buildProvenance(opts, feed, geo, size, asOf, degradations, border = null)`. The trailing `Border` is optional; a caller that omits it gets the `'reach'` interpretation text. The provenance shape gains only `borderSource`; `argv` is untouched because it already echoes each `Options` field as a flag string, and there is no `Options` field for where a box came from. `Options.expansionVol1` IS echoed: `argv` gains `--expansion-vol1` when it is true and nothing when it is false, and `Provenance` gains no field for it. `buildProvenance` concatenates `EXPANSION_INTERPRETATIONS` (then sorts) only when `opts.expansionVol1`; `deriveRecommendations` reads `reportParts.expansionVol1` for the ON-only house rules and variants; the curse-name lookup behind `affectLinks` spans `CURSES` and `EXPANSION_CURSES` unconditionally, which is OFF-safe because no base `affects` entry equals an expansion curse id (asserted in `rules/catalogue.js`). |
 
 **Import edges added deliberately.** `rules/score.js` imports `busiestDay` from
@@ -547,6 +547,43 @@ reconcile them; the goldens move if you do.
  * @property {string[]} routeIds     // route_ids — every route at any of those stops, sorted
  * @property {number} stopEvents     // stop_events
  */
+
+/**
+ * @typedef {Object} StationClearance // Expansion Pack Vol. 1 only. gtfs/network.js
+ * `stationClearance(feed, stopIds, border, clearanceM)`: how much of the border lies at least
+ * clearanceM from every stop in `stopIds` (worker.js passes `inPlay ?? best.servedStopIds`,
+ * the stops hiding zones are drawn on, and `VOL1_STATION_CLEARANCE_M`). Worker-internal:
+ * computed only when `Options.expansionVol1` is true, handed to `auditExpansionCurses` as
+ * `vol1.stationClearance`, never posted on the wire and never in the Report. Pure,
+ * synchronous and deterministic (an integer grid anchored at the box's SW corner; a permuted
+ * `stopIds` gives a deep-equal object). `null` for a non-object border, a malformed or
+ * inverted box (no antimeridian support), clearanceM <= 0, or no stop of `stopIds` with
+ * finite coordinates. Stops that all lie more than clearanceM from the box are measured:
+ * every cell clear, `clearShare` 1, `stops` 0. A grid too coarse for any cell to lie
+ * wholly within clearanceM of a stop is measured too: `coverM` is 0, so `openSqM` stays
+ * above 0 (never "none"), and `clearShare` is still the centre estimate. A `'circle'`
+ * border is the ring infer.js draws for it, a planar ellipse in degrees (111,132 m per
+ * degree of latitude, 111,320 m × cos(centre latitude) per degree of longitude), not a
+ * haversine circle; its cells' membership is tested in that plane.
+ * Two readings of one grid. The exact one: a cell is covered when ALL of it lies within
+ * clearanceM of one stop (its centre within `coverM`), and `openSqM === 0` (no cell left
+ * uncovered) means no point of the border lies clearanceM from every stop. The estimate:
+ * a cell is clear when its CENTRE is clearanceM or more from every stop, and `clearShare`
+ * is the clear cells' share of the area, with no lean either way. A clear cell is never
+ * covered, so `clearSqM <= openSqM`. It reads distance, not walkable ground.
+ * @property {number} clearanceM     // the distance tested, metres
+ * @property {'box'|'circle'} area   // the border as drawn: Border.bbox, or the circle when kind is 'circle'
+ * @property {number} cellM          // grid cell side, whole metres (>= CLEARANCE_MIN_CELL_M)
+ * @property {number} rows @property {number} cols
+ * @property {number} cells          // cells whose centre is inside the border (all of them for a box)
+ * @property {number} stops          // stops within clearanceM of the grid box (0: all of it is clear)
+ * @property {number} coverM         // the cover radius: clearanceM minus the widest half-diagonal and 1 m, never below 0
+ * @property {number} clearShare     // clearSqM / areaSqM, 0..1: the estimate
+ * @property {number} clearSqM       // area of the cells whose centre is clearanceM+ from every stop
+ * @property {number} openSqM        // area of the cells not wholly within clearanceM of one stop
+ *                                   // (a circle: every cell that can meet the drawn ring); 0 exactly ⇒ none
+ * @property {number} areaSqM        // area of the cells whose centre is inside the border
+ */
 ```
 
 ### OSM layer
@@ -665,7 +702,8 @@ like OSM `admin_level`s but do not mean the same thing.
  * @property {Object<string, Object<string,number>>} zoneInventory // zone_inventory — zoneId → category → count inside the circle
  * @property {Object<string, Object<string,boolean>>} zonePolygonHits // zone_polygon_hits — zoneId → category → polygon intersects circle
  * @property {AdminInfo} admin                                     // admin
- * @property {Object<string, number>} curseCounts                  // curse_counts — curse id → the count its predicate returned. Base curse ids only, unless `Options.expansionVol1` (see "Expansion predicates")
+ * @property {Object<string, number>} curseCounts                  // curse_counts — curse id → the count its predicate returned. Base curse ids only, unless `Options.expansionVol1`, which adds up to eight (see "Expansion predicates")
+ * @property {Object<string, string|null>} [curseSources]         // Expansion Pack Vol. 1 only: ABSENT (no key at all) when the option is off. Vol. 1 count curse id → the predicate key whose count answered it; the fallback key (`'grocery'`, `'shop'`) with no `curseCounts` entry = its own world layer is absent from this manifest and the base predicate is missing too, so the row keeps the fallback's words with no count; null = its own world layer is absent from this manifest and it has no stand-in (post_office, archaeologist); a missing id was not answered
  * @property {Object<string, number>} cuisines                     // cuisines — ISO-3166-1 alpha-2 → qualifying restaurants
  * @property {Object<string, LegalSpot[]>} legalSpots              // legal_spots — zoneId → candidate endgame spots, best first
  * @property {OverpassQueryRecord[]} queries                       // queries
@@ -699,25 +737,54 @@ The unavailable form, which `osm/geodata.js` exports as `emptyGeoData(bbox)`
 The worker's `osm_unavailable` degradation is the one record of the failure.
 
 **Expansion predicates.** When, and only when, `collectGeodata`'s `opts.expansionVol1` is
-true, `curseCounts` merges up to six more rows into `geo.curseCounts`, keyed by expansion
-curse id like every other row, and appends three selectors to the `curse-audit` provenance
-row. Every source is a count a base run already holds: **zero new requests**, no
-`GEO_CATEGORIES` entry, no world layer, no density wiring, no world rebuild.
+true, `curseCounts` merges up to eight more rows into `geo.curseCounts`, keyed by expansion
+curse id like every other row, and fills `geo.curseSources` (above). No `GEO_CATEGORIES`
+entry and no density wiring. Four rows read counts a base run already holds; the other four
+read Expansion Pack Vol. 1's own count-only world layers (`EXPANSION_CURSE_WORLD_LAYERS`,
+built from `tools/osm-world/categories.json`'s `curse_layers` like the base `curse_*`
+layers), which a world merged before they joined the build table does not list.
 
-| Curse id | Predicate | Source already in hand |
-|---|---|---|
-| `bargain_hunter` | `shop` | the base `shop` predicate |
-| `curious_explorer` | `museum` | `geo.counts.museum` (named museums only) |
-| `grass_toucher` | `animal_habitat` | the base `animal_habitat` predicate |
-| `planespotter` | `commercial_airport` | `geo.counts.commercial_airport` |
-| `pomologist` | `grocery` | the base `grocery` predicate |
-| `seabird` | `water_or_coast` | the base `water` predicate **plus** `geo.counts.coastline` |
+| Curse id | Predicate | Source | When its own source is missing |
+|---|---|---|---|
+| `archaeologist` | `historic_structure` | the `curse_historic_structure` layer | not answered; source `null` when the manifest does not list the layer |
+| `bargain_hunter` | `retail_shop` | the `curse_retail_shop` layer | the base `shop` predicate, source `'shop'` |
+| `curious_explorer` | `museum` | `geo.counts.museum` (named museums only) | — |
+| `grass_toucher` | `animal_habitat` | the base `animal_habitat` predicate | — |
+| `planespotter` | `commercial_airport` | `geo.counts.commercial_airport` | — |
+| `pomologist` | `fruit_source` | the `curse_fruit_source` layer | the base `grocery` predicate, source `'grocery'` |
+| `post_office` | `post_office` | the `curse_post_office` layer | not answered; source `null` when the manifest does not list the layer |
+| `seabird` | `water_or_coast` | the base `water` predicate **plus** `geo.counts.coastline` | — |
+
+The four layers are read after the base curse loop, serially in `EXPANSION_CURSE_WORLD_LAYERS`
+order, each in its own `try`, through the unchanged `curseLayerCount` with **no** fallback
+expression, so they can never knock out a base count. Its semantics hold as they are: a layer
+the manifest does not list costs one warn line, no request and no count (a partial manifest is
+the same as absent); a **path-less** entry is a genuine `0` with no reader; a present file is
+its R-tree upper bound. A read that throws leaves the row to its fallback (`EXPANSION_CURSE_FALLBACKS`:
+`fruit_source` → `grocery`, `retail_shop` → `shop`) or unanswered, with no `curseSources`
+key. A layer the manifest does not list, whose fallback base predicate is missing too (its
+category layer absent or unread), still names the fallback in `curseSources`, with no
+`curseCounts` entry, so the row prints the fallback's words with no count, as it did before
+the Vol. 1 layers existed. Rows and sources land together or not at all.
+
+**Requests.** None with the flag off. None on a world that lacks the four layers (the live
+world until the next world build: no reader is opened for an absent layer). On a world that
+lists them, a reader header and an R-tree walk per layer, through the same FIFO gate; that
+ON-path cost has not been measured and must be re-measured after the rebuild, never added to
+the measured pack-off budget by arithmetic. These reads are not announced through
+`onProgress`: they run after the curse phase has finished, so the progress stream is the
+base one.
 
 A row is written only when its source is present, and the `water_or_coast` sum only when
-**both** terms are: absent stays absent, never zero (§(f) rule 3). The base
-`CURSE_PREDICATE_MAP`, its selectors and its key order are untouched, and with the flag
-off none of these tables is read. The four distance-gated expansion curses are not here at
-all: they are decided in `rules/audit.js` from `metrics` and `geo.bbox` (§(f) rule 9).
+**both** terms are: absent stays absent, never zero (§(f) rule 3). The curse-audit row
+appends the three data-in-hand selectors (`EXPANSION_CURSE_PREDICATE_SELECTORS`), then the
+selector of each Vol. 1 layer that answered (`EXPANSION_CURSE_LAYER_SELECTORS`, Overpass QL
+mirroring each layer's `where`); its `count` is the ON key count of `geo.curseCounts`. The
+base `CURSE_PREDICATE_MAP`, its selectors and its key order are untouched, and with the flag
+off none of these tables is read. The four distance-gated expansion curses and
+Hide-And-Seek-Ception are not here at all: the gates are decided in `rules/audit.js` from
+`metrics` and `geo.bbox`, and Hide-And-Seek-Ception from the feed's stops through
+`StationClearance` (§(f) rule 9).
 
 The manifest also lists **`transit_route`** — assembled OSM route relations
 (subway/train/light_rail/tram/monorail/funicular), one MultiLineString feature per
@@ -847,7 +914,7 @@ the worker's ordinary per-source catch.
  * // `#curses-data` writes them only on rows that carry them, so an OFF block is unchanged:
  * @property {'vol1'} [pack]         // how every renderer tells an expansion row from a base row
  * @property {boolean} [spending]    // copied from the CurseDef; §08's no-spending switch reads this, never an id list
- * @property {boolean} [unmeasured]  // the need is real but no fetched data measures it; `count` is null with NO degrade
+ * @property {boolean} [unmeasured]  // the need is real but no fetched data measures it; `count` is null with NO degrade. Also true on post_office and archaeologist when the map files carry no layer for them (§(f) rule 9)
  * @property {boolean} [unsettled]   // the card's cost is not settled by the sources at this game size
  */
 ```
@@ -1117,7 +1184,7 @@ the worker's ordinary per-source catch.
  *   // labels are prefixed 'Radar · ' / 'Thermometer · ' because the two share labels.
  *   // `applies` is false only for an `osm_synth_*` row on a run with no synthesized
  *   // source; such rows still print, grouped.
- *   // The nine `vol1_*` rows (EXPANSION_INTERPRETATIONS) are in the list only when
+ *   // The ten `vol1_*` rows (EXPANSION_INTERPRETATIONS) are in the list only when
  *   // `Options.expansionVol1` is true, sorted in with the rest.
  * @property {string[]} degradations
  */
@@ -1224,9 +1291,11 @@ deliberate exception: on every run, OFF included, §08 ends with the re-run offe
 `renderCurses`' included, is unchanged. Every expansion branch is
 gated on `Boolean(opts.expansionVol1)`; `tools/smoke.mjs`'s `EXPANSION:` line holds the
 gate by re-running with the flag explicitly `false`. With it `true`, the run adds curse
-rows, house rules and interpretation rows (below) and **no** question, score, zone, request
-or stage. The page control is a static `wa-switch#opt-expansion`
-(`data-opt="expansionVol1"`) in `index.html`'s landing panel between `#byo` and
+rows, house rules and interpretation rows (below) and **no** question, score, zone or
+stage; its only new requests are the four Vol. 1 count-only layers, read when the world
+lists them (OSM layer, "Expansion predicates"). With it off, those four layers are never
+read and the station clearance (`StationClearance`) is never computed. The page control
+is a static `wa-switch#opt-expansion` (`data-opt="expansionVol1"`) in `index.html`'s landing panel between `#byo` and
 `#advanced`, inside `form[data-role=runform]` and outside `[data-role=pickerbody]`, which
 `app.js` replaces wholesale. It is named for Vol. 1 because a second pack exists.
 `EXPANSION.md` is the reference for the pack's rules and sources.
@@ -1373,8 +1442,9 @@ internally but must flatten before emitting. `Projection` crosses as `{lat0, lon
 Notes on the stage payloads:
 
 * **`'rules'` carries the Expansion Pack Vol. 1 curse rows when the pack is on**, appended
-  to `curses` after the base rows (`Report.curses`). `'geo'` then carries up to six more
-  keys in `geo.curseCounts` and three more selectors in the `curse-audit` provenance row.
+  to `curses` after the base rows (`Report.curses`). `'geo'` then carries up to eight more
+  keys in `geo.curseCounts`, the `geo.curseSources` map, and three more selectors in the
+  `curse-audit` provenance row plus one per Vol. 1 layer that answered.
   With the pack off both payloads are byte-identical to before. No stage and no preview is
   added for the pack.
 * **`'score'` re-sends `questions`.** `scoreZones` fills `QuestionAudit.survMean` *in
@@ -1804,8 +1874,9 @@ catch geo = emptyGeoData(border.bbox)
 **There is no `else`.** The geo phase is unconditional. An unavailable OSM layer costs 37
 of the 80 questions, 16 of the 24 base-deck curses and the whole `E` and `A` axes (30 of 100
 points): a third of the report is a failure to disclose, not a mode to offer. With
-Expansion Pack Vol. 1 on it also costs the count behind 6 of the pack's 50 curses, so 22
-of the 74 rows. The ONLY way
+Expansion Pack Vol. 1 on it also costs the count behind the pack's eight count curses, so 24
+of the 74 rows (six and 22 against a world merged before the Vol. 1 layers, where Post Office
+and Archaeologist have no count to lose). The ONLY way
 to reach `geo.available === false` is the catch. A caller that must run without the
 network points `worldBaseUrl` at a host that cannot resolve; `tools/smoke.mjs` does, which
 keeps its 19 golden numbers offline.
@@ -1833,11 +1904,12 @@ Rules that follow from it, and that every module must obey:
      rulebook leaves them to the group. `unguided_tourist` reads the country, so it is
      `'warn'` with the same code when the country could not be resolved. Curses with no
      predicate are untouched, and GTFS-decided curses (e.g. `u_turn`) are audited normally.
-   * `auditExpansionCurses` — the six count rows (`bargain_hunter`, `curious_explorer`,
-     `grass_toucher`, `planespotter`, `pomologist`, `seabird`) get `count: null`,
-     `action: 'keep'` and `degrade: 'osm_unavailable'`. The four distance gates still
-     decide, from `metrics` and `geo.bbox`, which `emptyGeoData` keeps. Every other row is
-     unaffected. See rule 9.
+   * `auditExpansionCurses` — the eight count rows (`archaeologist`, `bargain_hunter`,
+     `curious_explorer`, `grass_toucher`, `planespotter`, `pomologist`, `post_office`,
+     `seabird`) get `count: null`, `action: 'keep'` and `degrade: 'osm_unavailable'`. The
+     four distance gates and Hide-And-Seek-Ception still decide, from `metrics`, `geo.bbox`
+     (which `emptyGeoData` keeps) and the feed's stops. Every other row is unaffected. See
+     rule 9.
    * `scoreFitness` / `scoreZones` — OSM-backed metrics get `available: false`, which
      **drops them from the denominator**. Degradation is drop-and-renormalise, **never
      impute**. If more than 40% of the 100 points are unavailable, `Fitness.score` is
@@ -1893,7 +1965,7 @@ Rules that follow from it, and that every module must obey:
    listed.'` with its own code, `expansion_audit_failed` (not `audit_failed`, whose label
    names the question audit, which succeeded); the base rows, the fitness score and the zone
    ranking are exactly an OFF run's. The ON-only house rules that read only
-   `EXPANSION_DECK` still fire. Inside the audit, every row is one of four kinds:
+   `EXPANSION_DECK` still fire. Inside the audit, every row is one of five kinds:
    * **Gate** (tier 2: `blind_wanderer`, `freewheeler`, `landline`, `plagued_word`). A
      non-OSM predicate, `distance_gate`, exempt from the `osm_not_queried` degrade the way
      `u_turn` is. The gate is the SHORTER, in metres, of the card's mile and kilometre
@@ -1904,21 +1976,59 @@ Rules that follow from it, and that every module must obey:
      a `geo.bbox` that is not four finite numbers ⇒ `'warn'` with degrade `not_evaluated`
      and **no** removal. `count` is always `null`. The reach assumes the seekers stay
      inside the border, which is an interpretation (`vol1_distance_gates`).
-   * **Count** (tier 3, six rows). `count` is `geo.curseCounts[id]`, or `null` when the
-     key is absent. `0` ⇒ `'warn'`; `> 0` ⇒ `'keep'`; `null` ⇒ `'keep'` with
-     `osm_not_queried` or `osm_unavailable`. **Never `'remove'`**: these costs are
-     conditions on the seekers' position and reach past the border, so a zero inside it
-     proves nothing (`vol1_counts_warn_only`). This narrows the in-border rule for these
-     six rows only; base rows keep the stricter reading.
-   * **Unmeasured** (tier 3, seven rows, `predicateKey: null`, `unmeasured: true`).
-     `'keep'`, `count: null`, `degrade: null`, and a predicate string that says what is
-     not measured. Never an invented count, and never a degrade: nothing was attempted.
+   * **Count** (tier 3, eight rows: `archaeologist`, `bargain_hunter`, `curious_explorer`,
+     `grass_toucher`, `planespotter`, `pomologist`, `post_office`, `seabird`). `count` is
+     `geo.curseCounts[id]`, or `null` when the key is absent. `0` ⇒ `'warn'`; `> 0` ⇒
+     `'keep'`; `null` ⇒ `'keep'` with `osm_not_queried` or `osm_unavailable`. **Never
+     `'remove'`**: these costs are conditions on the seekers' position and reach past the
+     border, so a zero inside it proves nothing (`vol1_counts_warn_only`, and for the
+     spending row `post_office`, `vol1_spending_curses`). This narrows the in-border rule
+     for these eight rows only; base rows keep the stricter reading. The row reads
+     `geo.curseSources` (only when `geo.available`) for two variants:
+     - **Source switch** (`pomologist`, `bargain_hunter`). When `geo.curseSources` names the
+       fallback (`'grocery'`, `'shop'`), the row prints the base predicate's words, its
+       earlier zero wording and, where the catalogue's removal rule names the row's own layer
+       (Pomologist), its earlier removal rule, so it reads as it did before the Vol. 1 layers
+       existed. When it
+       names the row's own predicate (`fruit_source`, `retail_shop`), or no source is known
+       (geo unavailable, or nothing answered), it prints the own-layer words.
+     - **Layer absent** (`post_office`, `archaeologist`). A `null` source (the manifest does
+       not list the row's own layer: every world merged before those layers joined the build
+       table, or a partial manifest without them) gives `'keep'`, `count: null`,
+       `degrade: null`, `unmeasured: true`, a `'Not measured: these map files have no … layer'`
+       predicate, and a detail of the removal rule followed by one sentence telling the
+       player to check their map app (post office) or judge their own area (historic
+       structure). Nothing was attempted, so it is no degrade. With `geo` unavailable no
+       source is known, so these two read like the other count rows: their own words,
+       `count: null` and `osm_unavailable`, whichever world the run would have read.
+   * **Clearance** (tier 3, one row: `hide_and_seek_ception`, predicate `station_clearance`).
+     A non-OSM predicate like `distance_gate`: never an `osm_*` degrade, and it decides on
+     a dead world. `count` is always `null`. It reads `vol1.stationClearance`, the
+     `StationClearance` `worker.js` computed from the in-play served stops and the border
+     (§(b) Inference layer), and uses it only when its `clearShare` is a finite number in
+     `[0, 1]` and its `openSqM` a finite number `>= 0`, measured at
+     `VOL1_STATION_CLEARANCE_M`. `openSqM === 0` (the exact test) ⇒ `'warn'`, none; else
+     `clearShare` (the estimate) under `VOL1_CLEAR_GROUND_RARE_SHARE` (strictly) ⇒
+     `'warn'`, little; otherwise `'keep'`; missing, malformed or measured at another
+     distance ⇒ `'keep'` with `not_evaluated`. **Never `'remove'`**, and `minSeekers: 2` is
+     unchanged. The share is printed rounded DOWN to a tenth of a percent, and when flagged
+     capped a tenth under the threshold, so a flagged share never prints at or above it; a
+     share under 0.1% prints as `'almost none'`, never as a figure or as none. The row links
+     `vol1_station_clearance` ('Our call'): the threshold, the distance reading and the
+     choice of stations are that interpretation. `vol1_two_seekers_reading` still lists the
+     curse in its `affects`.
+   * **Unmeasured** (tier 3, four rows: `anonymous_benefactor`, `queue`, `quill`,
+     `shrewd_critic`; `predicateKey: null`, `unmeasured: true`). `'keep'`, `count: null`,
+     `degrade: null`, and a predicate string that says what is not measured. Never an
+     invented count, and never a degrade: nothing was attempted. The layer-absent count
+     rows above share this state.
    * **Static** (tier 4, 33 rows). `'keep'`, predicate `'not map-contingent'`.
 
    `unsettled` is `true` on `five_minute_king` and `untethered_spirit` at every size and
    on `express_route` only when `size.name !== 'small'`. No cost value is printed for any
-   of them. Player count is never a removal reason: the four `minSeekers: 2` curses stay
-   `'keep'` and a house rule lists them.
+   of them. Player count is never a removal reason: the four `minSeekers: 2` curses are
+   never flagged for it (Hide-And-Seek-Ception can warn only on its clearance), and a house
+   rule lists them.
 
 ---
 

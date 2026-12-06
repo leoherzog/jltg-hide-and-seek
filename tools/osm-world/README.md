@@ -73,7 +73,7 @@ Every stage skips when its output exists, so an interrupted build resumes.
 | --- | --- | --- | --- |
 | 0 | download the planet: checks free disk, tries the mirrors in order, verifies the mirror's `.md5` | the named file exists | checksum comes from the mirror that served the bytes |
 | 0b | `pyosmium-up-to-date` (ships with pyosmium) reads the PBF's `osmosis_replication_timestamp` and applies the missing diffs | `--no-update`, a fresh download, or under ~2× the planet in free disk | rewrites the whole PBF: saves bandwidth, not wall-clock |
-| 1 | one `tags-filter` pass → ~4 GB `interesting.osm.pbf` | output exists, or the selection leaves no feature layer | 35 `tags-filter` passes over the planet instead is roughly a day of I/O |
+| 1 | one `tags-filter` pass → ~4 GB `interesting.osm.pbf` | output exists **and** `interesting.filter-state` matches, or the selection leaves no feature layer | 35 `tags-filter` passes over the planet instead is roughly a day of I/O |
 | 2 | per-layer `osmium export`, geometry dedup, count-only diagonals | output exists | |
 | 3 | `ogr2ogr` → indexed `.fgb`, `where` folded | output exists | a layer left with no features, or whose `where` folds to `None`, is omitted from the manifest |
 | 4 | second full planet pass for the density grid | output exists **and** `density.clip-state` matches | reads the raw extract; peak RSS lives here |
@@ -83,6 +83,13 @@ Every stage skips when its output exists, so an interrupted build resumes.
 - **A successful 0b update forces every downstream stage to rebuild.** A newer planet
   invalidates every cached intermediate; otherwise stage 1's cached `interesting.osm.pbf`
   from last week would be silently spliced onto this week's planet.
+- **Stage 1's skip is keyed on the filter union**: sha256 of the sorted filter expressions,
+  recorded in an `interesting.filter-state` sidecar in the work dir. An intermediate cut with
+  a different union (a layer added to `categories.json` since) is rebuilt, not silently
+  reused; the sidecar is removed before osmium runs, so a torn file is never trusted. It only
+  decides reuse and is never shipped; CI passes `--force` on a fresh work dir and never reuses
+  one. The per-layer GeoJSONSeq caches are still keyed by layer key alone, so changing an
+  existing layer's filter in a reused work dir still needs `--force` for that layer.
 - **Stage 4's skip is keyed on the `--clip-region` state**: sha256 of the region file, or
   `none`, recorded in a `density.clip-state` sidecar in the work dir. A cached grid built
   under a different clip is rebuilt, not silently reused.
@@ -228,14 +235,18 @@ Scopes are verified against the live bucket. Cloudflare has no write-only tier, 
 | class | layers | built by | client reads |
 | --- | --- | --- | --- |
 | feature | 31 | `build.py` | real geometry, exact counts, usable for distance and containment; one `.fgb` each |
-| count-only | 5: three `curse_*`, `green_recreation_ground`, `animal_delta` | `build.py` | R-tree envelopes only |
+| count-only | 9: seven `curse_*` (three for base-game curses, four read only by Expansion Pack Vol. 1), `green_recreation_ground`, `animal_delta` | `build.py` | R-tree envelopes only |
 | density grid | 1: `building`, `street`, `car_street`, `footpath`, `bridge`, `tree` | `build.py` stage 4 | per-cell tallies |
 | `admin` | 1, replacing Overpass `is_in` | Overture, joined by `merge.py --admin` | whole rings |
 | `transit_route` | 1, the assembled route relations | `build-transit.py`, joined by `merge.py --transit` | the OSM fallback tier synthesizes a feed from it |
-| **all** | **39 in a published world** | a full `build.py` logs **37** | |
+| **all** | **43 in a world built from this table** (the world published before the Vol. 1 layers has 39) | a full `build.py` logs **41** | |
 
-The three `curse_*` layers serve curse predicates whose selector deliberately differs from
-the same-named category. `green_recreation_ground` and `animal_delta` exist only to
+The three base-game `curse_*` layers serve curse predicates whose selector deliberately
+differs from the same-named category. Four more curse layers serve Expansion Pack Vol. 1
+([below](#the-expansion-pack-vol-1-curse-layers-and-extra_tags)) and are read only on a run
+with the pack on, so the pack-off request budget is unchanged. A world without them is an
+older one: the client then answers Pomologist and Bargain Hunter from the base `grocery` and
+`shop` counts, and lists Post Office and Archaeologist as not measured. `green_recreation_ground` and `animal_delta` exist only to
 reconstruct a sixth count as an identity
 ([below](#the-curse_animal_habitat-identity)). `admin` and `transit_route` join at merge
 time (`merge.py --admin --transit`) for the same reason: a relation only assembles when it
@@ -288,6 +299,11 @@ polygon. The full audit table lives in `categories.json`'s header comment, and
 
 `green` is mixed for an exactness reason rather than a tagging one; see the identity below.
 
+The table counts the 31 feature layers. The count-only layers take the default
+`point,linestring,polygon`, because `diagonalize_layer`'s `(osm_type, osm_id)` dedup removes a
+closed way's second reading, with one exception: `curse_retail_shop` takes the `shop`
+category's `point,polygon` ([below](#the-expansion-pack-vol-1-curse-layers-and-extra_tags)).
+
 ### `count_only` — layers the client never reads a byte of
 
 The curse loop calls `worldCount`, which walks the R-tree and reads **zero feature bytes**.
@@ -307,6 +323,55 @@ entirely inside the extract, which no shard guarantees. The shipped admin layer 
 Overture at merge time ([below](#the-admin-layer-comes-from-overture-not-osm)), and
 `_admin_comment` in `categories.json` records the removal and its measured cost (16.5% of
 pooled feature-shard output built, indexed, uploaded and discarded).
+
+### The Expansion Pack Vol. 1 curse layers and `extra_tags`
+
+Four count-only layers exist only for Expansion Pack Vol. 1 curses. `osm/geodata.js`
+(`EXPANSION_CURSE_WORLD_LAYERS`) reads them only with the pack on, after the base curse
+loop. Each entry's `_comment` in `categories.json` carries its taginfo evidence
+(2026-12-06), and `DESIGN.md` §Phase 8 the reasoning.
+
+| layer | curse | selects | left out |
+| --- | --- | --- | --- |
+| `curse_fruit_source` | Pomologist | `shop=supermarket\|greengrocer\|farm`, `amenity=marketplace` | convenience stores and `shop=grocery` (mostly non-perishable food), and `department_store` and `wholesale` (mostly not produce): the big-box stores among them that do sell fruit are a known gap, which can only cause a needless warning |
+| `curse_historic_structure` | Archaeologist | an allowlist of 58 `historic=*` values with at least 350 uses whose meaning is a building or structure, standing or ruined, or a fixed man-made marker or monument, `heritage` (mostly on buildings), `stone` (shaped or placed by man) and `historic=yes` included | archaeological sites, earthworks, mines and quarries, routes, movable objects, areas and classes; a value invented later stays out until listed |
+| `curse_post_office` | Post Office | `amenity=post_office`, and any object tagged `post_office=bureau\|post_annex\|post_partner` (counters inside shops) | post boxes, depots and parcel lockers |
+| `curse_retail_shop` | Bargain Hunter | `shop=*` minus a denylist of 33 values with at least 500 uses whose meaning is mainly a service, no open shop, or an online pick-up point | the 33 values; `energy` is kept (it sells goods), and leaving out the four mixed ones (`ticket`, `travel_agency`, `tailor`, `locksmith`) is our call |
+
+Every count is an upper bound whose only verdict is a warning on zero, so the selections
+lean toward recall.
+
+**Geometry.** `curse_retail_shop` takes the `shop` category's `point,polygon`: its selector
+is a subset of `shop`'s, so that category's two-extract measurement covers it, and it skips
+the linestring double emit in what is a second full `nwr/shop` export per shard.
+`curse_fruit_source` keeps the default class, as `curse_travel_agent_stop`, which already
+counts marketplaces, does: `amenity=marketplace` was never in the `point,polygon` audit, and
+`diagonalize_layer`'s dedup counts a closed way once. `curse_historic_structure` keeps the
+default because city walls and aqueducts are often open ways, and `curse_post_office` keeps
+it too.
+
+**`extra_tags`: a key for one layer only.** `historic` and `post_office` are not in
+`include_tags`. A curse layer's `extra_tags` are appended to `include_tags` for that layer's
+`osmium export` only (`build.py` `layer_include_tags`; every other layer gets the same
+`export-config.json` bytes as before). The reason is osmium's own rule: it decides that an
+object is untagged *after* `include_tags` filtering, so a key added to the global list turns
+every object whose only listed tag is that key into a record in every layer whose cut
+references it (a historic boundary stone that is a vertex of a park outline). `where` drops
+the record, but GDAL's GeoJSONSeq driver has already typed the columns from the whole stream,
+and one node id above 2^31 − 1 widens `osm_id` from Integer to Integer64 in a layer whose own
+features are all low-id ways: a byte change in a layer that never reads the key. Scoping the
+key removes the mechanism. `_extra_tags_comment` in `categories.json` is the full statement,
+and `test-update.py` pins `include_tags`, `runtime_columns` and every other layer's export
+config.
+
+`build.py`'s `load_table` refuses `extra_tags` on a layer that is not `count_only` (a
+count-only layer ships no properties, so the key can never ship), on a density layer, an
+empty, repeated or non-string key, and a key already in `include_tags` or `runtime_columns`.
+It also refuses any feature layer whose `where` reads a column that no export writes
+(`include_tags` plus that layer's `extra_tags`): `rewrite_where` would otherwise fold that
+column away on every shard ([below](#runtime_columns--what-actually-ships-on-a-feature)), and
+the layer would silently come out missing or unfiltered. `service` (`rail_line`) was added
+globally before this rule and is left as it is.
 
 ### The `curse_animal_habitat` identity
 
@@ -341,7 +406,9 @@ density row of [the global manifest](#the-global-manifest).
 ### `runtime_columns` — what actually ships on a feature
 
 36 columns pinned by `include_tags` · 12 read at runtime, plus `osm_type`/`osm_id` · 24
-exist only for a `where` clause.
+exist only for a `where` clause. `historic` and `post_office` are written for one count-only
+layer each through `extra_tags` and never shipped
+([above](#the-expansion-pack-vol-1-curse-layers-and-extra_tags)).
 
 The pinned set gives the GeoJSONSeq a stable schema. `ogr2ogr -select` projects the
 filter-only columns away per layer, intersected with the columns that layer's features
@@ -718,12 +785,13 @@ The global manifest is the per-build manifest plus these rules:
 | layer filenames | content-addressed: `layer.<sha256-12>.fgb` | an unchanged layer keeps its URL across rebuilds, so browser and CDN caches stay warm |
 | `"partial": true` | stamped by any `build.py`/`merge.py` run whose manifest lacks the full layer table because of `--only`/`--skip-density` selection or the density omission above | a shard build must never be mistaken for a whole world |
 | `cell_deg` | on a merge-into run, differing from the existing manifest's is a hard error | a world cannot mix grid resolutions |
+| `table_layers` | per-shard only: `build.py` stamps the sorted feature-layer keys of the table it ran; `merge.py` never copies it into the world manifest | `ci/merge-plan.py` refuses a plan in which a feature shard's table lacks a planned layer, because merging it would publish that layer as `features: 0`, a real zero to the client. A manifest with no stamp predates it and is read as a32256f's 36-layer table, so a full plan refuses it and a canary of an older layer does not; `skip_cover_check` downgrades it to a warning |
 
 **`partial` does not propagate through the merge.** A per-shard build made with
 `--only`/`--skip-density` stamps `partial: true` on that *shard's* manifest (every
 density-only shard does), but `merge.py` computes the merged manifest's `partial` from the
-merged layer table alone. A full merge of partial shards comes out with all 39 keys and no
-`partial` flag.
+merged layer table alone. A full merge of partial shards comes out with every key of the
+table and no `partial` flag.
 
 A `merge.py --only` run merges into an existing `manifest.json` instead of clobbering the
 layers it did not touch, clearing `partial` once the table is complete. Manifest keys the
@@ -764,7 +832,7 @@ signal: retries ran out, or something other than a shard failed.
 | `world-feature-shards.yml` | coarse shards (87) | batch 1 → 87 matrix jobs | 360 min | `shards/feature/<id>/` | **proven at full scale**: 87/87 jobs, zero failures (2026-08-22) |
 | `world-admin.yml` | Overture admin build + probes | 1 job | 120 min | `admin/` (handoff) | dispatched, run 32591161893; failed on a GDAL driver gap, which drove the fix now in `build-admin.sh` |
 | `world-transit.yml` | global route-relation build + probes | 1 job | 350 min | `transit/` (handoff) | never dispatched; `build-transit.py` has only run against a city extract, so the planet-scale disk and wall-clock numbers in the header are arithmetic rather than measurement |
-| `world-merge.yml` | shards + admin + transit → the world | 36 layers + N bands + 3 | 350 min max | `world/` | dispatched, run 32599689118, which published the live world |
+| `world-merge.yml` | shards + admin + transit → the world | 40 layers (36 before the Vol. 1 curse layers) + N bands + 3 | 350 min max | `world/` | dispatched, run 32599689118, which published the live world |
 | `world-rebuild.yml` | shards → prune, admin, transit → merge | calls the other five, plus `prune-shards` | — | prunes `shards/` | monthly; dispatched as run 34764355451, 248/248 jobs green, before `prune-shards` and `release: latest` existed |
 | `world-canary.yml` | one ~1 GB shard, full pipeline, re-measures a runner | 1 job | 90 min | none: output is a workflow artifact | — |
 | `world-rebuild-retry.yml` | re-runs a failed rebuild's shard jobs on fresh runners; logic in `ci/rerun-failed-shards.sh` | 1 job per attempt watched | 330 min | none | added 2026-12-05; its re-run, dispatch and hand-over paths were tested against a stand-in `gh`, its decisions in `--dry-run` against real runs |
@@ -819,6 +887,14 @@ concluded fits a public runner: a **per-layer matrix**, with the density grid me
 - `world-merge.yml`'s plan job refuses to merge unless the R2 manifest set equals
   `shards.json` in both directions. A shard job that never ran, or a stale shard whose
   density would double-count, stops the merge by name instead of shipping wrong counts.
+- It also refuses a feature shard whose table lacks a planned layer: a shard built before
+  that layer joined `categories.json`. The table is the manifest's `table_layers` stamp, or,
+  for a manifest with no stamp, the 36 layers of a32256f, the last table built before the
+  stamp existed. A full plan turns a layer no shard carries into `features: 0`, which the
+  client reads as a real zero, so a standalone merge over shards built from an older table
+  (an admin or transit refresh before the next rebuild) stops by name, while an
+  `only_layers` canary of layers those shards do carry still runs. `skip_cover_check`
+  downgrades it to a warning; never use it for that.
 
 **Two guards exist because a merge failure is otherwise silent:**
 
@@ -857,7 +933,7 @@ uv run tools/osm-world/make-fixture.py /tmp/f.fgb
 node tools/osm-world/test-reader.mjs /tmp/f.fgb          # 45 assertions
 
 uv run tools/osm-world/make-test-world.py /tmp/world
-node tools/osm-world/test-pipeline.mjs /tmp/world        # 83, collectGeodata end to end
+node tools/osm-world/test-pipeline.mjs /tmp/world        # collectGeodata end to end
 
 uv run tools/osm-world/test-update.py                    # build.py internals
 node tools/smoke.mjs                                     # 19/19 golden numbers
@@ -866,22 +942,33 @@ node tools/smoke.mjs                                     # 19/19 golden numbers
 | suite | checks | covers |
 | --- | ---: | --- |
 | `test-reader.mjs` | 45 | every geometry shape the reader branches on, including a polygon with a hole and a multipolygon, the cases a flattened ring list silently gets wrong; 2,000 filler features so the R-tree has four levels and the file is comfortably larger than the reader's 16 kB header probe, without which the "did it actually use Range requests" assertion cannot fail |
-| `test-pipeline.mjs` | 83 | `collectGeodata` end to end over `make-test-world.py`'s world |
-| `test-update.py` | 8 | the parts of `build.py` no other harness can reach: the stage 0b replication-diff loop, the `where` rewriter, the geometry classes, and `build-transit.py`'s relation assembly |
+| `test-pipeline.mjs` | 83 at a32256f; 139 with the Vol. 1 checks, so far only against a world built with stand-in `osmium` and `ogr2ogr`. Re-count after the first real `make-test-world.py` run | `collectGeodata` end to end over `make-test-world.py`'s world |
+| `test-update.py` | 12 | the parts of `build.py` no other harness can reach: the stage 0b replication-diff loop, the `where` rewriter, the geometry classes, the per-layer `extra_tags` scoping and `export_layer`'s wiring of it into `osmium export` (osmium stubbed), the stage-1 filter cache, the shard `table_layers` stamp and `ci/merge-plan.py`'s refusal of stale shards, and `build-transit.py`'s relation assembly |
 | `tools/smoke.mjs` | 19/19 | golden numbers |
 
 <details>
 <summary>What <code>make-test-world.py</code> and <code>test-pipeline.mjs</code> pin</summary>
 
-- **Four** layers, `pitch`, `coastline`, `curse_cairn_terrain` and `animal_delta`, go
-  through `build.py`'s real pipeline from an OSM XML fixture generated from the same WKT
-  the hand-written layers use, so the two cannot drift.
+These are what the two scripts assert. The Expansion Pack Vol. 1 additions among them (the
+four layers, the pitch `osm_id` detector and its probe nodes, the fixture counts) have not
+yet run through real osmium and GDAL; see DESIGN.md §Phase 8, "No end-to-end run".
+
+- **Eight** layers, `pitch`, `coastline`, `curse_cairn_terrain`, `animal_delta` and the four
+  Expansion Pack Vol. 1 curse layers, go through `build.py`'s real pipeline from an OSM XML
+  fixture generated from the same WKT the hand-written layers use, so the two cannot drift.
+  The Vol. 1 layers go through it so `extra_tags` and their geometry classes reach osmium.
 - `animal_delta`'s cut deliberately carries no `landuse` column (the absent-column `where`
   case), and the fixture carries a **detector** feature, an unnamed `natural=water` way,
   that only an unapplied filter would let through.
 - `pitch.fgb`'s header columns are pinned to exactly `["osm_type","osm_id","name"]`, so a
   re-added build-only column fails loudly rather than costing bytes on every feature on
-  the planet.
+  the planet. Its `osm_id` column is pinned to FlatGeobuf `Int`, not `Long`: two probe nodes
+  above 2^31 − 1 sit on a pitch outline, one tagged only `historic`, one only `post_office`,
+  so a global `historic` or `post_office` would export one into pitch's stream and widen the
+  column.
+- The Vol. 1 curse counts, their sources, the requests each Vol. 1 layer costs, and a
+  manifest without those layers (the world before the next rebuild), where Pomologist and
+  Bargain Hunter fall back to the hand-written `grocery` and `shop` layers.
 - Both legal empty-layer manifest shapes: a path-less `mountain` entry alongside a
   with-file empty `foreign_consulate`.
 - The legacy-manifest path, where an old `curse_animal_habitat` layer is present and must
@@ -892,8 +979,26 @@ node tools/smoke.mjs                                     # 19/19 golden numbers
 <details>
 <summary>What <code>test-update.py</code> pins</summary>
 
-- **The `where` rewriter:** fold cases from the real table, the invariant that all 42
-  clauses round-trip byte-identical, and the prefix-`NOT` refusal.
+- **The `where` rewriter:** fold cases from the real table, the invariant that all 46
+  clauses round-trip byte-identical (each over its own export's columns, `extra_tags`
+  included), and the prefix-`NOT` refusal.
+- **`extra_tags` scoping:** `include_tags` and `runtime_columns` pinned to their literal
+  lists, every layer without `extra_tags` given the same `export-config.json` bytes, and
+  each `load_table` refusal.
+- **The Vol. 1 value lists, kept twice:** `curse_fruit_source`, `curse_historic_structure`
+  and `curse_post_office` must name the same values in their osmium `filter` and their
+  `where`, key by key (a value only the `where` names never reaches the cut and can read a
+  false zero), and `curse_retail_shop` must be the `shop` category's `filter` and geometry
+  with its `where` narrowed by `AND`.
+- **`export_layer`'s wiring:** with `build.run` stubbed, `export_layer` itself runs for the
+  four Vol. 1 layers and `park`, and the config `osmium export` is handed must be the global
+  list plus that layer's own `extra_tags`; a mutant that drops the layer argument is caught.
+  Without it a lost `extra_tags` would fold `curse_historic_structure`'s `where` to None in
+  every shard and publish a planet-wide `features: 0`.
+- **The stage-1 filter cache and the shard stamp:** `interesting.filter-state` rebuilds a
+  stale intermediate; `table_layers` is stamped, and `ci/merge-plan.py` refuses a shard
+  whose table lacks a planned layer, reading a missing stamp as a32256f's 36 layers (a full
+  plan over unstamped shards is refused, a canary of `park` is not).
 - **The geometry classes:** the mixed + dedup layers are pinned so the `advertising`
   decision cannot be silently reverted.
 - **Transit assembly**, on fixtures shaped like the corpus pathologies: scrambled and

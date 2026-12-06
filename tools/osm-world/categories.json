@@ -399,6 +399,17 @@
     "envelopes, so the identity holds for every bbox the R-tree is asked about.",
     "See CURSE_ANIMAL_HABITAT_TERMS in osm/geodata.js, which consumes this identity."
   ],
+  "_vol1_curse_comment": [
+    "Four count-only layers for Expansion Pack Vol. 1 curses: curse_fruit_source",
+    "(Pomologist), curse_historic_structure (Archaeologist), curse_post_office (Post",
+    "Office) and curse_retail_shop (Bargain Hunter). osm/geodata.js reads them",
+    "(EXPANSION_CURSE_WORLD_LAYERS) only on a run with expansionVol1 on, each in its own",
+    "try after the base curse loop, so the pack-off request budget is unchanged. A world",
+    "merged before they joined this table does not list them: the client then answers",
+    "Pomologist and Bargain Hunter with the base grocery and shop counts and their old",
+    "wording, and lists Post Office and Archaeologist as not measured. Like the layers",
+    "above they ship as bbox diagonals with no properties."
+  ],
   "curse_layers": [
     {
       "key": "curse_water",
@@ -443,6 +454,107 @@
       "key": "animal_delta",
       "filter": ["nwr/leisure=park,nature_reserve", "nwr/natural=water"],
       "where": "(leisure IN ('park', 'nature_reserve') OR (\"natural\" = 'water' AND name IS NOT NULL)) AND (landuse IS NULL OR landuse NOT IN ('forest', 'grass', 'meadow', 'village_green'))",
+      "count_only": true
+    },
+    {
+      "_comment": [
+        "Expansion Pack Vol. 1, Curse of the Pomologist: places where a seeker can find a",
+        "named fruit variety on demand. Read ONLY on a run with expansionVol1 on",
+        "(EXPANSION_CURSE_WORLD_LAYERS in osm/geodata.js); a world merged before this layer",
+        "answers Pomologist with the base `grocery` count and its old wording instead.",
+        "Kept (taginfo, 2026-12-06): shop=supermarket 498,655, greengrocer 67,845, farm",
+        "34,280 and amenity=marketplace 101,361, 702,141 objects against the grocery",
+        "category's 1,460,645. Left out: shop=convenience 851,871 (58% of that category; a few",
+        "bananas, rarely a named variety), shop=grocery 7,994 (the wiki's meaning is a shop",
+        "selling mostly non-perishable food), general, deli, health_food and kiosk for the same",
+        "reason, department_store 52,864 (mostly clothing and general merchandise) and",
+        "wholesale 21,266 (bulk sellers of any kind of goods, mostly to the trade). The big-box",
+        "stores among those two that do sell fresh produce are a known gap, which can only",
+        "cause a needless warning. Orchards and fruit trees are left out: seasonal, mostly",
+        "private. Default geometry, as curse_travel_agent_stop, which already counts",
+        "marketplaces: amenity=marketplace was never measured for the point,polygon class (the",
+        "audit in _comment), and diagonalize_layer's (osm_type, osm_id) dedup removes the",
+        "closed-way double emit. An unclosed way carrying one of these shop tags, a mapping",
+        "error the grocery category drops, is counted here; it can only raise the count."
+      ],
+      "key": "curse_fruit_source",
+      "filter": ["nwr/shop=supermarket,greengrocer,farm", "nwr/amenity=marketplace"],
+      "where": "shop IN ('farm', 'greengrocer', 'supermarket') OR amenity = 'marketplace'",
+      "count_only": true
+    },
+    {
+      "_comment": [
+        "Expansion Pack Vol. 1, Curse of the Archaeologist: a man-made structure whose age a",
+        "source can give. Kept: every historic=* value with at least 350 uses (taginfo,",
+        "2026-12-06) whose meaning is a building or structure, standing or ruined, or a fixed",
+        "man-made marker or monument: read from the wiki where it documents the value and",
+        "from the plain word where it does not (bunker, bridge, wall, school, shelter, grave and",
+        "a few more are undocumented). 58 values, 1,906,688 of the key's 2,358,797 objects",
+        "(80.8%). historic=yes (193,212) is kept: 61% of it sits on building=*. heritage",
+        "(16,882) is kept for the same reason: 84% of it sits on building=*. stone (5,242) is",
+        "kept: the wiki's meaning is a stone shaped or placed by man. memorial (525,011) is kept",
+        "whole, plaques and stolpersteine included: each is fixed to or set before something",
+        "whose date it records. Left out (426,357 objects in 38 values): archaeological sites",
+        "(232,083, mostly buried or earthworks; the standing megaliths and petroglyphs among",
+        "them are a known gap, which can only cause a needless warning), earthworks and traces",
+        "(charcoal_pile, bomb_crater, hollow_way, trench, ditch, crop_mark), mines and quarries",
+        "(mine, mine_shaft, mine_adit, quarry), routes (railway, roman_road, ancient_road, road,",
+        "path, way, mule_path, canal), movable objects (aircraft, cannon, locomotive,",
+        "railway_car, tank, ship, vehicle, anchor, wreck), areas and classes (district,",
+        "battlefield, cemetery, military, naval, maritime, industrial), threshing_floor,",
+        "fire_hydrant and no; also the 25,752 objects of values under 350 uses. An allowlist,",
+        "for rail_line's reason: a value invented later stays out until listed. `historic` is",
+        "this layer's `extra_tags`, never a global include_tag: see _extra_tags_comment.",
+        "Default geometry: citywalls, wall and aqueduct are often open ways."
+      ],
+      "key": "curse_historic_structure",
+      "filter": ["nwr/historic=aqueduct,barn,boundary_stone,bridge,building,bunker,castle,castle_wall,chapel,church,city_gate,citywalls,epigraph,factory,farm,folly,fort,fountain,gate,granary,grave,heritage,heritage_building,highwater_mark,house,lavoir,lighthouse,lime_kiln,manor,marker,memorial,milestone,monastery,monument,pillory,pound,protected_building,railway_station,ruins,rune_stone,school,shelter,shieling,stone,technical_monument,temple,tomb,tower,train_station,tree_shrine,villa,wall,watermill,wayside_chapel,wayside_cross,wayside_shrine,windmill,yes"],
+      "where": "historic IN ('aqueduct', 'barn', 'boundary_stone', 'bridge', 'building', 'bunker', 'castle', 'castle_wall', 'chapel', 'church', 'city_gate', 'citywalls', 'epigraph', 'factory', 'farm', 'folly', 'fort', 'fountain', 'gate', 'granary', 'grave', 'heritage', 'heritage_building', 'highwater_mark', 'house', 'lavoir', 'lighthouse', 'lime_kiln', 'manor', 'marker', 'memorial', 'milestone', 'monastery', 'monument', 'pillory', 'pound', 'protected_building', 'railway_station', 'ruins', 'rune_stone', 'school', 'shelter', 'shieling', 'stone', 'technical_monument', 'temple', 'tomb', 'tower', 'train_station', 'tree_shrine', 'villa', 'wall', 'watermill', 'wayside_chapel', 'wayside_cross', 'wayside_shrine', 'windmill', 'yes')",
+      "extra_tags": ["historic"],
+      "count_only": true
+    },
+    {
+      "_comment": [
+        "Expansion Pack Vol. 1, Curse of the Post Office: a post office near the seekers.",
+        "amenity=post_office (219,363 objects, taginfo 2026-12-06) plus any object tagged",
+        "post_office=bureau|post_annex|post_partner, the wiki's three counter types. Of the",
+        "14,746 post_partner objects only 4,276 (29%) also carry amenity=post_office, so about",
+        "10,500 (14,746 - 4,276) carry none, most of them on a shop=* (67% of all partners sit",
+        "on one), and only the second line counts them. Not counted: amenity=post_box (a",
+        "box sells no postage), amenity=post_depot and parcel lockers (no public counter).",
+        "Opening hours are not read; the layer ships no properties. `post_office` is this",
+        "layer's `extra_tags`: see _extra_tags_comment."
+      ],
+      "key": "curse_post_office",
+      "filter": ["nwr/amenity=post_office", "nwr/post_office=bureau,post_annex,post_partner"],
+      "where": "amenity = 'post_office' OR post_office IN ('bureau', 'post_annex', 'post_partner')",
+      "extra_tags": ["post_office"],
+      "count_only": true
+    },
+    {
+      "_comment": [
+        "Expansion Pack Vol. 1, Curse of the Bargain Hunter: shops that sell goods, where a",
+        "marked discount can be found in person. Read ONLY with the pack on; a world merged",
+        "before this layer answers Bargain Hunter with the base `shop` count and its old wording.",
+        "shop=* minus the 33 values with at least 500 uses (taginfo, 2026-12-06) whose wiki",
+        "meaning is mainly a service, no open shop, or an online pick-up point: 1,588,103 of",
+        "7,327,860 objects (21.7%), led by hairdresser 420,368, car_repair 299,458, beauty",
+        "194,943, vacant 85,311 and outpost 84,733. Four of them are mixed, and leaving them",
+        "out is our call, as mainly services with nothing on a shelf to mark down: ticket and",
+        "travel_agency (bookings), tailor (made, altered or repaired to order) and locksmith",
+        "(keys cut). Kept on purpose: shop=yes (196,892, unstated but overwhelmingly retail),",
+        "energy (solar panels and gas cylinders), pawnbroker (sells forfeited goods), car",
+        "(dealers), mall, kiosk and telecommunication (phones on sale). A denylist, unlike the",
+        "historic allowlist: shop has 11,276 values, nearly all retail, and a value invented",
+        "later only raises a count whose zero alone matters. `geometry` is the shop category's",
+        "point,polygon; this selector is a subset of shop's, so that category's two-extract",
+        "measurement in the audit in _comment covers it, and the unclosed mapping errors `shop`",
+        "drops are dropped here too."
+      ],
+      "key": "curse_retail_shop",
+      "filter": ["nwr/shop"],
+      "where": "shop IS NOT NULL AND shop NOT IN ('beauty', 'bookmaker', 'car_repair', 'copyshop', 'dry_cleaning', 'estate_agent', 'funeral_directors', 'gold_buyer', 'hairdresser', 'laundry', 'locksmith', 'lottery', 'massage', 'money_lender', 'motorcycle_repair', 'no', 'outpost', 'pet_grooming', 'photo_studio', 'plant_hire', 'printing', 'psychic', 'rental', 'repair', 'shoe_repair', 'storage_rental', 'tailor', 'tattoo', 'ticket', 'tool_hire', 'travel_agency', 'truck_repair', 'vacant')",
+      "geometry": "point,polygon",
       "count_only": true
     }
   ],
@@ -529,18 +641,37 @@
     "reintroduce by forgetting a flag.",
     "",
     "Consequences of the removal, so nobody re-derives them: build.py's full table",
-    "is now 36 layers and no build.py output ever contains admin; merge.py's full",
-    "manifest is still 37 (it hardcodes admin into its layer universe and fills it",
-    "from --admin); admin_level / boundary / ISO3166-* stay in include_tags and",
-    "runtime_columns untouched, because changing those lists changes the bytes of",
-    "every other layer for no benefit."
+    "was 36 layers when admin left it and no build.py output ever contains admin;",
+    "merge.py's full manifest was 37 then (it hardcodes admin into its layer universe",
+    "and fills it from --admin); admin_level / boundary / ISO3166-* stay in",
+    "include_tags and runtime_columns untouched, because changing those lists changes",
+    "the bytes of every other layer for no benefit."
   ],
 
   "_include_tags_comment": [
-    "The tag columns osmium export writes. Pinning this list is what gives the",
-    "GeoJSONSeq a stable schema, which is what lets ogr2ogr build a FlatGeobuf without",
-    "scanning the whole stream to discover fields. Every key referenced by any `where`",
-    "above MUST appear here, plus everything in runtime_columns."
+    "The tag columns osmium export writes for EVERY layer. Pinning this list is what",
+    "gives the GeoJSONSeq a stable schema, which is what lets ogr2ogr build a FlatGeobuf",
+    "without scanning the whole stream to discover fields. Every key referenced by any",
+    "`where` above MUST appear here or in that layer's own `extra_tags`, plus everything",
+    "in runtime_columns; build.py's load_table refuses a `where` that reads a column no",
+    "export writes. Never add a key here for one new layer's sake: see",
+    "_extra_tags_comment."
+  ],
+  "_extra_tags_comment": [
+    "A curse layer's own `extra_tags` are appended to include_tags for that layer's",
+    "osmium export ONLY (build.py `layer_include_tags`). osmium decides that a feature is",
+    "untagged AFTER include_tags filtering, so a key added to the global list makes every",
+    "object whose only listed tag is that key a record in every layer whose tags-filter",
+    "cut references it (a historic boundary stone that is a vertex of a park outline, a",
+    "castle way inside a museum relation). `where` drops the record, but GDAL's",
+    "GeoJSONSeq driver has already typed the columns from the whole stream, and one node",
+    "id above 2^31 - 1 turns `osm_id` from Integer into Integer64 in a layer whose own",
+    "features are all low-id ways: a byte change in a layer that never reads the key.",
+    "Scoping the key removes the mechanism. build.py refuses `extra_tags` on a layer that",
+    "is not count_only (a count-only layer ships no properties, so the key can never",
+    "ship), on a density layer, an empty, repeated or non-string key, and a key already",
+    "in include_tags or runtime_columns. `service` (rail_line) was added globally before",
+    "this rule and is left as it is."
   ],
   "include_tags": [
     "ISO3166-1",

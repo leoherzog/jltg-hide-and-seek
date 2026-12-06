@@ -318,8 +318,9 @@ of its own, so the bar for taking one out is higher:
 | Expansion curses | Checked against | Outcome |
 |---|---|---|
 | 4 with a minimum casting distance | How far apart the two sides can be on this map | Removed only when the map is too small to ever pay the cost |
-| 6 with a map feature to find | Counts the run already fetched: shops, museums, airports, groceries, green space (the base deck's animal-habitat count, which also takes in named water), water | Flagged on a zero, never removed |
-| 40 others | Nothing | Listed, with a note where a group has something to pack or agree |
+| 8 with a map feature to find | OpenStreetMap counts: shops selling goods, fruit sellers, museums, airports, post offices, historic structures, green space (the base deck's animal-habitat count, which also takes in named water), water. Map files built before the pack's layers have no count for post offices or historic structures, and fall back to every shop and every grocery for the first two | Flagged on a zero, never removed |
+| 1 that needs ground away from stations | How much of the border lies 300 m or more from every stop in play | Flagged when there is little or none, never removed |
+| 37 others | Nothing | Listed, with a note where a group has something to pack or agree |
 
 ### 4. Score it
 

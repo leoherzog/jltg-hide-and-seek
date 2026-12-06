@@ -32,6 +32,7 @@ import {
 import { raptor, raptorReverse } from './gtfs/raptor.js';
 import {
   zoneCover, buildZones, networkMetrics, routeHeadways, routeSpokes, s1Percentiles,
+  stationClearance,
 } from './gtfs/network.js';
 import {
   inferHub, inferBorder, inferGameSize, travelTimeSamples, gtfsQuestionFacts,
@@ -42,7 +43,7 @@ import { collectGeodata, emptyGeoData } from './osm/geodata.js';
 import {
   openWorld, worldStatsLine, worldTransitRoutes, DEFAULT_WORLD_BASE_URL,
 } from './osm/worldfile.js';
-import { catalogueFor } from './rules/catalogue.js';
+import { catalogueFor, VOL1_STATION_CLEARANCE_M } from './rules/catalogue.js';
 import {
   answerSignature, survivalFractions, globalQuestionOrder, auditQuestions,
   auditCurses, auditExpansionCurses, seekerSample, questionCategories,
@@ -758,9 +759,27 @@ export async function runPipeline(options, source, emit) {
   // throw here cannot take the base audit, the signatures or the question order with it.
   // Skipped when the base audit produced no rows: expansion rows are never listed alone.
   if (opts.expansionVol1 && curses.length) {
+    // Hide-And-Seek-Ception's ground away from every stop, from the feed's own stops and
+    // the border as drawn, no map data. Its own try: a throw costs that one row its
+    // measurement (it reads not_evaluated), never a degradation and never another row.
+    let stationClear = null;
+    try {
+      stationClear = stationClearance(feed, inPlay ?? best.servedStopIds, border,
+        VOL1_STATION_CLEARANCE_M);
+      if (stationClear) {
+        log('info', 'rules (expansion): ground away from stations: estimated share '
+          + `${stationClear.clearShare.toFixed(4)}`
+          + `${stationClear.openSqM === 0 ? ', none (exact)' : ''} over `
+          + `${stationClear.cells} cells of ${stationClear.cellM} m`);
+      }
+    } catch (err) {
+      log('warn', `rules (expansion): ground away from stations not measured: ${
+        (err && err.message) || err}`);
+    }
     try {
       curses = curses.concat(
-        auditExpansionCurses(size, geo, gtfsFacts, geo.admin.countryCode, metrics),
+        auditExpansionCurses(size, geo, gtfsFacts, geo.admin.countryCode, metrics,
+          { stationClearance: stationClear }),
       );
     } catch (err) {
       nonFatal('rules', err);

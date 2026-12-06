@@ -21,7 +21,11 @@
 // and logs, and the `renderCurses`, `renderYourGame` and `renderStrategy` markup; and
 // no trace of the pack anywhere in it. ON is shapes and relations to OFF, never
 // goldens: 74 curse rows, the base 24 untouched, fitness, zone scores and findings
-// unchanged, every OFF house rule still present, the argv flag echoed only when on.
+// unchanged, every OFF house rule still present, the argv flag echoed only when on. On
+// the dead world the eight Vol. 1 count rows degrade `osm_unavailable`, while the four
+// distance gates and Hide-And-Seek-Ception's clearance row still decide, from the feed
+// and the border. It is the one harness that runs worker.js's expansion block: OFF logs
+// nothing under `rules (expansion)`, ON logs the station clearance exactly once.
 // `--no-expansion` skips both. None of it joins SUMMARY.
 //
 // The MERGE phases cover `gtfs/merge.js` and report their own pass/fail line:
@@ -517,6 +521,10 @@ async function expansionPhase(bytes, plain, plainStream) {
   xis('off.no_pack_data', packWords.test(JSON.stringify(withoutOpts(off))), false);
   xis('off.no_pack_markup',
     packWords.test(renderCurses(off) + renderYourGame(off) + renderStrategy(off)), false);
+  // Nor in the log stream, which `off.logs` compares with itself: the expansion block in
+  // worker.js (the station clearance and the expansion audit) logs under its own prefix.
+  xis('off.no_pack_logs',
+    offStream.logs.some((l) => /rules \(expansion\)|Expansion Pack|Vol\. 1|vol1/.test(l)), false);
 
   // ── ON: shapes, and relations to OFF ───────────────────────────────────────
   line('  X2 · the same feed with Expansion Pack Vol. 1 on');
@@ -580,26 +588,45 @@ async function expansionPhase(bytes, plain, plainStream) {
     xis('on.interp_links', links.length > 0 && links.every((l) => l.kind === 'curse'), true);
 
     // The dead world leaves geo unavailable. The four distance gates still decide from
-    // the stations' diameter and the border box (emptyGeoData keeps it), with no OSM
-    // degrade; exactly the count rows degrade `osm_unavailable`; no other row degrades.
+    // the stations' diameter and the border box (emptyGeoData keeps it), and
+    // Hide-And-Seek-Ception's clearance row from the feed's stops and the border, all
+    // with no OSM degrade; exactly the count rows degrade `osm_unavailable`; no other row
+    // degrades.
+    const NON_OSM = ['distance_gate', 'station_clearance'];
     const gateIds = EXPANSION_CURSES.filter((c) => c.predicateKey === 'distance_gate')
       .map((c) => c.id);
     const countIds = EXPANSION_CURSES
-      .filter((c) => c.predicateKey !== null && c.predicateKey !== 'distance_gate')
+      .filter((c) => c.predicateKey !== null && !NON_OSM.includes(c.predicateKey))
       .map((c) => c.id);
     const gates = pack.filter((c) => gateIds.includes(c.id));
     xis('on.gate_rows', gates.length, 4);
     xis('on.gate_no_osm', gates.every((c) => !String(c.degrade || '').startsWith('osm_')), true);
     xis('on.gate_evaluated', gates.every((c) => c.degrade === null), true);
     const unavailable = pack.filter((c) => c.degrade === 'osm_unavailable');
-    xis('on.osm_unavailable', unavailable.length, 6);
-    xis('on.osm_rows', idList(unavailable), countIds.slice().sort(cmpStr).join(' '));
+    xis('on.osm_unavailable', unavailable.length, 8);
+    xis('on.osm_rows', idList(unavailable),
+      'archaeologist bargain_hunter curious_explorer grass_toucher planespotter pomologist '
+      + 'post_office seabird');
     xis('on.other_degrades',
       pack.filter((c) => c.degrade !== null && c.degrade !== 'osm_unavailable').length, 0);
-    // An OSM count never removes a Vol. 1 curse, and no Vol. 1 row is a player's choice.
+    // Hide-And-Seek-Ception is measured from the feed on every ON run, map files or not.
+    const hsc = pack.find((c) => c.id === 'hide_and_seek_ception');
+    xis('on.hsc_measured', Boolean(hsc) && hsc.count === null && hsc.degrade === null
+      && (hsc.action === 'keep' || hsc.action === 'warn')
+      && String(hsc.predicate).startsWith('GTFS: ')
+      && (hsc.facts || []).some((f) => String(f.text).endsWith(' of the border clear of stops')
+        || f.text === 'none inside the border'), true);
+    // worker.js measures it once, inside the expansion guard, and logs that it did.
+    xis('on.clearance_log', onStream.logs.filter((l) =>
+      l.startsWith('[info] rules (expansion): ground away from stations: ')).length, 1);
+    xis('on.unmeasured_rows', idList(pack.filter((c) => c.unmeasured === true)),
+      'anonymous_benefactor queue quill shrewd_critic');
+    // An OSM count never removes a Vol. 1 curse, nor does the station clearance, and no
+    // Vol. 1 row is a player's choice.
     xis('on.no_osm_removal',
       pack.every((c) => c.action !== 'player-choice'
-        && !(countIds.includes(c.id) && c.action === 'remove')), true);
+        && !((countIds.includes(c.id) || c.id === 'hide_and_seek_ception')
+          && c.action === 'remove')), true);
 
     // §08's re-run offer, a block of its own beside renderCurses.
     const offer = (rep) => renderExpansionRerun(rep);

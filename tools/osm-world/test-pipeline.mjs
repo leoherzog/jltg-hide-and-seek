@@ -19,6 +19,7 @@ import process from 'node:process';
 
 import {
   collectGeodata, GEO_CATEGORIES, CURSE_PREDICATE_SELECTORS, EXPANSION_CURSE_PREDICATE_MAP,
+  EXPANSION_CURSE_WORLD_LAYERS, EXPANSION_CURSE_LAYER_SELECTORS,
 } from '../../osm/geodata.js';
 import { openWorld, worldStatsLine, worldCount } from '../../osm/worldfile.js';
 import { FlatGeobufReader } from '../../osm/flatgeobuf.js';
@@ -218,10 +219,24 @@ check('tumble_ground curse reads the deduplicated pitch count',
 // invisible in the POIs but costs bytes on every feature.
 {
   const reader = new FlatGeobufReader(`${baseUrl}/pitch.fgb`);
-  const columns = (await reader.open()).columns.map((c) => c.name);
+  const head = await reader.open();
+  const columns = head.columns.map((c) => c.name);
   check('a pipeline-built layer ships exactly the runtime columns it can',
     JSON.stringify(columns) === JSON.stringify(['osm_type', 'osm_id', 'name']),
     JSON.stringify(columns));
+  // THE extra_tags SCOPING DETECTOR. make-test-world.py puts two probes on pitch way
+  // w7101 as collinear vertices: node 3000000001 tagged ONLY historic=boundary_stone and
+  // node 3000000002 ONLY post_office=post_depot. Scoped to their own count-only layers,
+  // neither key is in pitch's export config, so osmium finds no listed tag on either
+  // probe and exports neither. A GLOBAL `historic` would export node 3000000001, and a
+  // global `post_office` node 3000000002, into pitch's stream; `where` drops it, but GDAL
+  // has typed the columns from the whole stream by then, and an id above 2^31 - 1 widens
+  // `osm_id` from FlatGeobuf INT (5) to LONG (7): a byte change in a layer that never
+  // reads the key. pitch still counts 2 (the deduplicated-count check above).
+  const osmId = head.columns.find((c) => c.name === 'osm_id');
+  check('pitch.fgb osm_id stays FlatGeobuf INT: no scoped key leaked into its export',
+    osmId !== undefined && osmId.type === 5,
+    `osm_id column type ${osmId ? osmId.type : '(missing)'} (5 = INT, 7 = LONG)`);
 }
 
 // Phase 1 R1: curse layers are bbox diagonals with no properties. Envelopes must be
@@ -462,24 +477,40 @@ if (degraded) {
 suppressed.delete('density.fgb');
 
 // Expansion Pack Vol. 1 (`opts.expansionVol1`). OFF, false or absent, must be the base
-// game to the byte: the same GeoData, log and requests. ON may only ADD Vol. 1 curse ids
-// to `curseCounts` and predicates to the `curse-audit` row, read from data already in
-// hand, so it costs no request either. Each Vol. 1 id is checked against its source
-// wherever this world ships the layer; where it does not, the id must be ABSENT (never a
-// fabricated 0) and the value check is skipped with a note.
+// game to the byte: the same GeoData, log and requests, and no Vol. 1 layer read. ON may
+// only ADD Vol. 1 curse ids to `curseCounts`, the ON-only `curseSources` map and
+// predicates to the `curse-audit` row. Its only new requests are the pack's four
+// count-only layers (`EXPANSION_CURSE_WORLD_LAYERS`), read where the manifest lists them,
+// so they are accounted for reader by reader. A manifest without them (every world merged
+// before they joined the build table) costs no request, logs one warn line per layer,
+// answers Pomologist and Bargain Hunter from the grocery and shop categories, and leaves
+// Post Office and Archaeologist unanswered with a null source.
 {
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-  const runWith = async (opts) => {
-    const lines = [];
-    const requests0 = rangeRequests;
-    const bytes0 = bytesServed;
-    const out = await collectGeodata(
-      await openWorld(baseUrl), opts, border, zones, proj, radiusM,
-      { onProgress: () => {}, onLog: (level, message) => lines.push(`${level}: ${message}`) },
-    );
-    return {
-      out, lines, requests: rangeRequests - requests0, bytes: bytesServed - bytes0,
-    };
+  const VOL1_LAYERS = EXPANSION_CURSE_WORLD_LAYERS.map(([, layer]) => layer);
+  /** One collectGeodata run on a fresh world, optionally under a mutated manifest. */
+  const runWith = async (opts, mutate = null) => {
+    if (mutate) {
+      const manifest = JSON.parse(await readFile(join(worldDir, 'manifest.json'), 'utf8'));
+      mutate(manifest);
+      overrides.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
+    }
+    try {
+      const lines = [];
+      const requests0 = rangeRequests;
+      const bytes0 = bytesServed;
+      const handle = await openWorld(baseUrl);
+      const out = await collectGeodata(
+        handle, opts, border, zones, proj, radiusM,
+        { onProgress: () => {}, onLog: (level, message) => lines.push(`${level}: ${message}`) },
+      );
+      return {
+        out, lines, world: handle,
+        requests: rangeRequests - requests0, bytes: bytesServed - bytes0,
+      };
+    } finally {
+      if (mutate) overrides.delete('manifest.json');
+    }
   };
   const auditRow = (g) => g.queries.find((q) => q.key === 'curse-audit');
   // The `curse-audit` selector is `key: selector; key: selector`, split the way
@@ -489,12 +520,27 @@ suppressed.delete('density.fgb');
     return i < 0 ? [p, ''] : [p.slice(0, i), p.slice(i + 2)];
   });
   const withBbox = (sel) => sel.split('{{bbox}}').join(bbox.map((v) => v.toFixed(6)).join(','));
-  // GeoData minus the two places ON is allowed to differ.
-  const rest = (g) => JSON.stringify({
-    ...g,
-    curseCounts: null,
-    queries: g.queries.filter((q) => q.key !== 'curse-audit'),
-  });
+  // GeoData minus the three places ON is allowed to differ.
+  const rest = (g) => {
+    const { curseCounts: _counts, curseSources: _sources, ...r } = g;
+    return JSON.stringify({ ...r, queries: g.queries.filter((q) => q.key !== 'curse-audit') });
+  };
+  /** Requests and bytes the readers for `keys` made in one run's world. */
+  const readerTotals = (handle, keys) => keys.reduce((acc, key) => {
+    const reader = handle.readers.get(key);
+    return reader === undefined ? acc
+      : { requests: acc.requests + reader.requestCount, bytes: acc.bytes + reader.bytesFetched };
+  }, { requests: 0, bytes: 0 });
+  /** `on` minus `off` as multisets, in `on`'s order: the lines only one run logged. */
+  const linesAdded = (on, off) => {
+    const left = new Map();
+    for (const l of off) left.set(l, (left.get(l) || 0) + 1);
+    return on.filter((l) => {
+      const n = left.get(l) || 0;
+      if (n > 0) { left.set(l, n - 1); return false; }
+      return true;
+    });
+  };
 
   let plain;
   let off;
@@ -536,15 +582,26 @@ suppressed.delete('density.fgb');
     check('Vol. 1 OFF: no Vol. 1 id leaks into curseCounts',
       !EXPANSION_CURSE_PREDICATE_MAP.some(([id]) => has(off.out.curseCounts, id)),
       Object.keys(off.out.curseCounts).join(','));
+    check('Vol. 1 OFF: GeoData carries no curseSources key',
+      !('curseSources' in off.out) && !('curseSources' in plain.out));
+    check('Vol. 1 OFF: none of the four Vol. 1 layers gets a reader',
+      VOL1_LAYERS.every((k) => !off.world.readers.has(k) && !plain.world.readers.has(k)),
+      VOL1_LAYERS.filter((k) => off.world.readers.has(k)).join(','));
 
-    // ON: no new request, no new log line, nothing outside the two gated places moves.
-    check('Vol. 1 ON: zero new requests (count and bytes)',
-      on.requests === off.requests && on.bytes === off.bytes,
-      `${on.requests}/${on.bytes} vs ${off.requests}/${off.bytes}`);
+    // ON: its only new requests are the four Vol. 1 readers', reader by reader.
+    const vol1Traffic = readerTotals(on.world, VOL1_LAYERS);
+    check('Vol. 1 ON: each of the four Vol. 1 layers was read through its own reader',
+      VOL1_LAYERS.every((k) => on.world.readers.has(k)),
+      VOL1_LAYERS.filter((k) => !on.world.readers.has(k)).join(',') || '(all present)');
+    check('Vol. 1 ON: every new request is a Vol. 1 reader\'s (count and bytes)',
+      on.requests - off.requests === vol1Traffic.requests
+      && on.bytes - off.bytes === vol1Traffic.bytes && vol1Traffic.requests > 0,
+      `ON-OFF ${on.requests - off.requests}/${on.bytes - off.bytes}, Vol. 1 readers `
+      + `${vol1Traffic.requests}/${vol1Traffic.bytes}`);
     check('Vol. 1 ON: no new log line',
       JSON.stringify(on.lines) === JSON.stringify(off.lines),
       on.lines.filter((l) => !off.lines.includes(l)).join(' | '));
-    check('Vol. 1 ON: everything but curseCounts and the curse-audit row equals OFF',
+    check('Vol. 1 ON: everything but curseCounts, curseSources and the curse-audit row equals OFF',
       rest(on.out) === rest(off.out));
 
     // ON: every base count kept, in the same order, with the same value.
@@ -562,11 +619,17 @@ suppressed.delete('density.fgb');
       onKeys.filter((k) => !offKeys.includes(k)).join(','));
 
     // Each Vol. 1 id against its source, restated here rather than read from the tables
-    // under test: [id, layer(s) this world must ship, expected count from the OFF run].
+    // under test. The four layer-backed rows name their layer literally and carry the
+    // fixture's count (make-test-world.py): [id, layer, features over the test bbox].
+    const fromLayer = [
+      ['archaeologist', 'curse_historic_structure', 4],
+      ['bargain_hunter', 'curse_retail_shop', 4],
+      ['pomologist', 'curse_fruit_source', 3],
+      ['post_office', 'curse_post_office', 2],
+    ];
+    // The rest from data already in hand: [id, what this world must ship, count from OFF].
     const src = off.out;
-    const expected = [
-      ['bargain_hunter', 'shop',
-        () => (has(src.counts, 'shop') ? src.counts.shop : undefined)],
+    const fromData = [
       ['curious_explorer', 'museum',
         () => (has(src.counts, 'museum') ? src.counts.museum : undefined)],
       // The base habitat predicate, which Zoologist already reads.
@@ -574,18 +637,22 @@ suppressed.delete('density.fgb');
         () => (has(src.curseCounts, 'zoologist') ? src.curseCounts.zoologist : undefined)],
       ['planespotter', 'commercial_airport',
         () => (has(src.counts, 'commercial_airport') ? src.counts.commercial_airport : undefined)],
-      ['pomologist', 'grocery',
-        () => (has(src.counts, 'grocery') ? src.counts.grocery : undefined)],
       // Marked water (Water Weight's own count) plus coastline: BOTH terms or nothing.
       ['seabird', 'curse_water and coastline',
         () => (has(src.curseCounts, 'water_weight') && has(src.counts, 'coastline')
           ? src.curseCounts.water_weight + src.counts.coastline : undefined)],
     ];
     check('Vol. 1: this harness restates every EXPANSION_CURSE_PREDICATE_MAP id',
-      JSON.stringify(expected.map(([id]) => id).sort())
+      JSON.stringify([...fromLayer, ...fromData].map(([id]) => id).sort())
         === JSON.stringify(vol1Ids.slice().sort()),
       vol1Ids.join(','));
-    for (const [id, layer, want] of expected) {
+    for (const [id, layer, n] of fromLayer) {
+      const direct = await worldCount(world, layer, bbox);
+      check(`Vol. 1 ON: ${id} is counted from ${layer} (${n} in the fixture)`,
+        direct === n && on.out.curseCounts[id] === direct,
+        `${id}=${on.out.curseCounts[id]}, worldCount(${layer})=${direct}, want ${n}`);
+    }
+    for (const [id, layer, want] of fromData) {
       const value = want();
       if (value === undefined) {
         console.log(`SKIP  Vol. 1 ${id}: this world ships no ${layer}; `
@@ -598,16 +665,33 @@ suppressed.delete('density.fgb');
       }
     }
 
-    // ON: the curse-audit row only grows, by the three new predicates, and counts the keys.
+    // curseSources: the four layers answered their own curses; the other four name a
+    // source exactly when they were counted.
+    const sources = on.out.curseSources || {};
+    check('Vol. 1 ON: curseSources names the four Vol. 1 layers\' predicates',
+      sources.archaeologist === 'historic_structure' && sources.bargain_hunter === 'retail_shop'
+      && sources.pomologist === 'fruit_source' && sources.post_office === 'post_office',
+      JSON.stringify(sources));
+    check('Vol. 1 ON: the other four carry a string source exactly when counted',
+      ['curious_explorer', 'grass_toucher', 'planespotter', 'seabird'].every(
+        (id) => (typeof sources[id] === 'string') === has(on.out.curseCounts, id)),
+      JSON.stringify(sources));
+    check('Vol. 1 ON: curseSources is keyed by Vol. 1 curse ids only',
+      Object.keys(sources).every((id) => vol1Ids.includes(id)), Object.keys(sources).join(','));
+
+    // ON: the curse-audit row only grows: the three data-in-hand predicates, then one per
+    // Vol. 1 layer that answered its curse, and it counts the keys.
     const offRow = auditRow(off.out) || { selector: '', count: NaN };
     const onRow = auditRow(on.out);
     const added = onRow ? predicates(onRow.selector).slice(predicates(offRow.selector).length) : [];
     check('Vol. 1 ON: the curse-audit selector extends the OFF one',
       onRow !== undefined && onRow.selector.startsWith(`${offRow.selector}; `),
       onRow ? onRow.selector.slice(0, 120) : '(no row)');
-    check('Vol. 1 ON: the curse-audit row adds exactly commercial_airport, museum, water_or_coast',
+    check('Vol. 1 ON: the curse-audit row adds the three data-in-hand predicates, then the '
+      + 'four Vol. 1 layers',
       JSON.stringify(added.map(([k]) => k))
-        === JSON.stringify(['commercial_airport', 'museum', 'water_or_coast']),
+        === JSON.stringify(['commercial_airport', 'museum', 'water_or_coast', 'fruit_source',
+          'historic_structure', 'post_office', 'retail_shop']),
       JSON.stringify(added.map(([k]) => k)));
     const catSel = (key) => withBbox(GEO_CATEGORIES.find((c) => c.key === key).selector);
     const addedSel = Object.fromEntries(added);
@@ -620,6 +704,9 @@ suppressed.delete('density.fgb');
       offWater !== undefined
       && addedSel.water_or_coast === `${offWater[1]}${catSel('coastline')}`,
       String(addedSel.water_or_coast));
+    check('Vol. 1 ON: the four layer predicates print EXPANSION_CURSE_LAYER_SELECTORS',
+      EXPANSION_CURSE_LAYER_SELECTORS.every(([k, sel]) => addedSel[k] === withBbox(sel)),
+      JSON.stringify(EXPANSION_CURSE_LAYER_SELECTORS.map(([k]) => [k, addedSel[k]])));
     check('Vol. 1 ON: the curse-audit count is the ON key count',
       onRow !== undefined && onRow.count === onKeys.length
       && onRow.count === offRow.count + onKeys.filter((k) => vol1Ids.includes(k)).length,
@@ -628,6 +715,136 @@ suppressed.delete('density.fgb');
       onRow !== undefined
       && JSON.stringify({ ...onRow, selector: null, count: null, partial: null })
         === JSON.stringify({ ...offRow, selector: null, count: null, partial: null }));
+
+    // BEFORE THE REBUILD: the same world with the four Vol. 1 layers taken out of the
+    // manifest, which is every world merged before they joined the build table.
+    const strip = (m) => { for (const key of VOL1_LAYERS) delete m.layers[key]; };
+    let preOff;
+    let preOn;
+    try {
+      preOff = await runWith({ expansionVol1: false }, strip);
+      preOn = await runWith({ expansionVol1: true }, strip);
+    } catch (err) {
+      failures.push(`Vol. 1: a pre-rebuild run threw: ${err && err.message}`);
+    }
+    if (preOff && preOn) {
+      check('Vol. 1 pre-rebuild OFF: GeoData equals OFF on the full world',
+        JSON.stringify(preOff.out) === JSON.stringify(off.out));
+      check('Vol. 1 pre-rebuild OFF: the log equals OFF on the full world',
+        JSON.stringify(preOff.lines) === JSON.stringify(off.lines),
+        linesAdded(preOff.lines, off.lines).join(' | '));
+      check('Vol. 1 pre-rebuild OFF: requests and bytes equal OFF on the full world',
+        preOff.requests === off.requests && preOff.bytes === off.bytes,
+        `${preOff.requests}/${preOff.bytes} vs ${off.requests}/${off.bytes}`);
+      check('Vol. 1 pre-rebuild ON: zero new requests (count and bytes)',
+        preOn.requests === preOff.requests && preOn.bytes === preOff.bytes
+        && VOL1_LAYERS.every((k) => !preOn.world.readers.has(k)),
+        `${preOn.requests}/${preOn.bytes} vs ${preOff.requests}/${preOff.bytes}`);
+      const newLines = linesAdded(preOn.lines, preOff.lines);
+      check('Vol. 1 pre-rebuild ON: exactly one warn line per missing layer, in table order',
+        JSON.stringify(newLines) === JSON.stringify([
+          'warn: curse predicate fruit_source: no curse_fruit_source layer in the manifest',
+          'warn: curse predicate historic_structure: no curse_historic_structure layer in the manifest',
+          'warn: curse predicate post_office: no curse_post_office layer in the manifest',
+          'warn: curse predicate retail_shop: no curse_retail_shop layer in the manifest',
+        ]),
+        newLines.join(' | ') || '(no new line)');
+      const cc = preOn.out.curseCounts;
+      const ss = preOn.out.curseSources || {};
+      check('Vol. 1 pre-rebuild ON: Post Office and Archaeologist unanswered, source null',
+        !has(cc, 'post_office') && !has(cc, 'archaeologist')
+        && ss.post_office === null && ss.archaeologist === null,
+        `post_office=${JSON.stringify(cc.post_office)}/${JSON.stringify(ss.post_office)}, `
+        + `archaeologist=${JSON.stringify(cc.archaeologist)}/${JSON.stringify(ss.archaeologist)}`);
+      check('Vol. 1 pre-rebuild ON: Pomologist falls back to the grocery category (4)',
+        cc.pomologist === preOn.out.counts.grocery && cc.pomologist === 4
+        && ss.pomologist === 'grocery',
+        `pomologist=${cc.pomologist}, counts.grocery=${preOn.out.counts.grocery}, `
+        + `source=${JSON.stringify(ss.pomologist)}`);
+      check('Vol. 1 pre-rebuild ON: Bargain Hunter falls back to the shop category (6)',
+        cc.bargain_hunter === preOn.out.counts.shop && cc.bargain_hunter === 6
+        && ss.bargain_hunter === 'shop',
+        `bargain_hunter=${cc.bargain_hunter}, counts.shop=${preOn.out.counts.shop}, `
+        + `source=${JSON.stringify(ss.bargain_hunter)}`);
+      check('Vol. 1 pre-rebuild ON: every base curse count is OFF\'s',
+        Object.keys(preOff.out.curseCounts).every((k) => cc[k] === preOff.out.curseCounts[k]));
+      const preOffRow = auditRow(preOff.out) || { selector: '' };
+      const preOnRow = auditRow(preOn.out);
+      const preAdded = preOnRow
+        ? predicates(preOnRow.selector).slice(predicates(preOffRow.selector).length) : [];
+      check('Vol. 1 pre-rebuild ON: the curse-audit row adds exactly commercial_airport, '
+        + 'museum, water_or_coast',
+        preOnRow !== undefined && preOnRow.selector.startsWith(`${preOffRow.selector}; `)
+        && JSON.stringify(preAdded.map(([k]) => k))
+          === JSON.stringify(['commercial_airport', 'museum', 'water_or_coast']),
+        JSON.stringify(preAdded.map(([k]) => k)));
+      check('Vol. 1 pre-rebuild ON: the curse-audit count is the ON key count',
+        preOnRow !== undefined && preOnRow.count === Object.keys(cc).length,
+        `count=${preOnRow && preOnRow.count}, keys=${Object.keys(cc).length}`);
+    }
+
+    // merge.py's empty-layer shape on a Vol. 1 layer: a genuine zero, never a reader.
+    let pathless;
+    try {
+      pathless = await runWith({ expansionVol1: true },
+        (m) => { m.layers.curse_post_office = { features: 0 }; });
+    } catch (err) {
+      failures.push(`Vol. 1: the path-less run threw: ${err && err.message}`);
+    }
+    if (pathless) {
+      check('Vol. 1 ON: a path-less curse_post_office is a genuine 0 from its own layer',
+        pathless.out.curseCounts.post_office === 0
+        && (pathless.out.curseSources || {}).post_office === 'post_office',
+        `post_office=${JSON.stringify(pathless.out.curseCounts.post_office)}, source=`
+        + `${JSON.stringify((pathless.out.curseSources || {}).post_office)}`);
+      check('Vol. 1 ON: a path-less Vol. 1 layer never gets a reader',
+        !pathless.world.readers.has('curse_post_office') && undefinedRequests === 0,
+        `${undefinedRequests} requests to /undefined`);
+    }
+
+    // A partial manifest without the layer: absent means not built, so not answered.
+    let partial;
+    try {
+      partial = await runWith({ expansionVol1: true }, (m) => {
+        delete m.layers.curse_post_office;
+        m.partial = true;
+      });
+    } catch (err) {
+      failures.push(`Vol. 1: the partial-manifest run threw: ${err && err.message}`);
+    }
+    if (partial) {
+      check('Vol. 1 ON: curse_post_office absent from a partial manifest: unanswered, source null',
+        !has(partial.out.curseCounts, 'post_office')
+        && (partial.out.curseSources || {}).post_office === null,
+        `post_office=${JSON.stringify(partial.out.curseCounts.post_office)}, source=`
+        + `${JSON.stringify((partial.out.curseSources || {}).post_office)}`);
+    }
+
+    // A dead Vol. 1 layer (listed, but its file 404s): Bargain Hunter falls back to the
+    // shop category, one warn names the layer, and nothing else moves.
+    suppressed.add('curse_retail_shop.fgb');
+    let deadRetail;
+    try {
+      deadRetail = await runWith({ expansionVol1: true });
+    } catch (err) {
+      failures.push(`Vol. 1: the dead-retail run threw: ${err && err.message}`);
+    }
+    suppressed.delete('curse_retail_shop.fgb');
+    if (deadRetail) {
+      const dc = deadRetail.out.curseCounts;
+      check('Vol. 1 ON: a dead curse_retail_shop falls back to the shop category (6)',
+        dc.bargain_hunter === 6 && dc.bargain_hunter === deadRetail.out.counts.shop
+        && (deadRetail.out.curseSources || {}).bargain_hunter === 'shop',
+        `bargain_hunter=${dc.bargain_hunter}, source=`
+        + `${JSON.stringify((deadRetail.out.curseSources || {}).bargain_hunter)}`);
+      const named = deadRetail.lines.filter((l) => /^warn: /.test(l) && l.includes('curse_retail_shop'));
+      check('Vol. 1 ON: the dead layer is one warn line naming it',
+        named.length === 1, named.join(' | ') || '(no line)');
+      check('Vol. 1 ON: the other Vol. 1 counts and every base count survive the dead layer',
+        JSON.stringify(Object.keys(dc)) === JSON.stringify(onKeys)
+        && onKeys.filter((k) => k !== 'bargain_hunter').every((k) => dc[k] === on.out.curseCounts[k]),
+        JSON.stringify(dc));
+    }
 
     // The two-term rule on a real degraded read: a dead coastline layer must leave
     // Seabird absent, never answered from water alone.

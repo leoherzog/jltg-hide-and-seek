@@ -1,27 +1,37 @@
 #!/usr/bin/env node
 // tools/test-expansion.mjs — Expansion Pack Vol. 1, checked without a network
 //
-// The pack is catalogue data plus three pure functions: `auditExpansionCurses`
-// (rules/audit.js), the gated half of `curseCounts` (osm/geodata.js) and the ON rules
-// of `deriveRecommendations` (rules/score.js). Each is proven here from inline
-// fixtures: no feed, no world files, no HTTP. `tools/smoke.mjs` runs the same toggle
-// end to end on the reference feed.
+// The pack is catalogue data plus four pure functions: `auditExpansionCurses`
+// (rules/audit.js), the gated half of `curseCounts` (osm/geodata.js), `stationClearance`
+// (gtfs/network.js) and the ON rules of `deriveRecommendations` (rules/score.js). Each is
+// proven here from inline fixtures: no feed, no world files, no HTTP. `tools/smoke.mjs`
+// runs the same toggle end to end on the reference feed.
 //
 // Asserted, in order:
-//   1  the catalogue: EXPANSION_CURSES, EXPANSION_DECK, EXPANSION_DISTANCE_GATES and
-//      EXPANSION_INTERPRETATIONS, with the settled name and wording fixes;
-//   2  the geodata gate, on a stub world: OFF answers exactly the base keys, ON adds the
-//      six count rows from data already in hand (no extra range request), and a missing
-//      source stays absent, never zero;
+//   1  the catalogue: EXPANSION_CURSES, EXPANSION_DECK, EXPANSION_DISTANCE_GATES,
+//      EXPANSION_STATION_CLEARANCE and EXPANSION_INTERPRETATIONS, with the settled name
+//      and wording fixes;
+//   2  the geodata gate, on a stub world: OFF answers exactly the base keys and reads no
+//      Vol. 1 layer; ON adds the eight count rows, four from data already in hand and
+//      four from the pack's count-only layers where the manifest lists them, with the
+//      grocery and shop fallbacks and the null source of a layer a world lacks; a
+//      missing source stays absent, never zero; each layer's selector names exactly the
+//      values of its `where` in tools/osm-world/categories.json;
 //   3  the audit: every distance gate's remove / warn / keep boundaries at every size,
 //      the shorter twin, the strict comparison, the larger reach, the missing-box path;
-//      a zero count warns and never removes, null keeps with a degrade, the unmeasured
-//      rows always keep; the spending, two-seeker and size-dependent unsettled flags;
+//      a zero count warns and never removes, null keeps with a degrade, the fallback and
+//      own-layer wordings, the not-measured state of a world without the Vol. 1 layers,
+//      the unmeasured rows always keep; the spending, two-seeker and size-dependent
+//      unsettled flags; Hide-And-Seek-Ception's clearance row and the station-clearance
+//      grid it reads;
 //   4  the house rules: OFF unchanged by the flag, the ON variants and the five new
 //      rules, the Explain rule on every ON rule, unique priorities.
 //
-// `--head <dir>` also compares every OFF output with the code at HEAD. <dir> holds a
-// HEAD copy of the worker modules, made with
+// `--head <dir>` also compares every OFF output with the code at HEAD, and the two
+// things the pack's own world layers must leave as they were until a world lists them:
+// ON curseCounts on a world without those layers, and the Pomologist and Bargain Hunter
+// rows on the grocery and shop fallbacks. <dir> holds a HEAD copy of the worker
+// modules (the commit before the change under test), made with
 //   mkdir -p <dir> && git archive HEAD rules lib gtfs osm | tar -x -C <dir>
 // Without it those checks print SKIP and do not fail.
 //
@@ -32,6 +42,7 @@
 //
 //   node tools/test-expansion.mjs [--quiet] [--head <dir>]
 
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -39,6 +50,7 @@ import { pathToFileURL } from 'node:url';
 import {
   CURSES, QUESTIONS, INTERPRETATIONS, EXPANSION_CURSES, EXPANSION_INTERPRETATIONS,
   EXPANSION_DECK, EXPANSION_DISTANCE_GATES, VOL1_GATE_RARE_SHARE,
+  EXPANSION_STATION_CLEARANCE, VOL1_STATION_CLEARANCE_M, VOL1_CLEAR_GROUND_RARE_SHARE,
 } from '../rules/catalogue.js';
 import { auditCurses, auditExpansionCurses } from '../rules/audit.js';
 import { deriveRecommendations } from '../rules/score.js';
@@ -46,9 +58,12 @@ import {
   GEO_CATEGORIES, CURSE_PREDICATE_MAP, CURSE_PREDICATE_SELECTORS, CURSE_WORLD_LAYERS,
   CURSE_FROM_CATEGORY, CURSE_FROM_DENSITY, CURSE_CATEGORY_ALIASES,
   EXPANSION_CURSE_FROM_CATEGORY, EXPANSION_CURSE_SUMS, EXPANSION_CURSE_PREDICATE_MAP,
-  EXPANSION_CURSE_PREDICATE_SELECTORS, curseCounts, emptyGeoData,
+  EXPANSION_CURSE_PREDICATE_SELECTORS, EXPANSION_CURSE_WORLD_LAYERS, EXPANSION_CURSE_FALLBACKS,
+  EXPANSION_CURSE_LAYER_SELECTORS, curseCounts, emptyGeoData,
 } from '../osm/geodata.js';
-import { S1_SIZE_PARAMS } from '../gtfs/network.js';
+import {
+  S1_SIZE_PARAMS, stationClearance, CLEARANCE_MAX_CELLS, CLEARANCE_MIN_CELL_M,
+} from '../gtfs/network.js';
 import {
   M_PER_MILE, M_PER_KM, DEGRADE_KIND, cmpStr, miles, km, num, pct, capWord, explainText,
 } from '../lib/core.js';
@@ -123,18 +138,28 @@ const DOT = Object.freeze([43.0, -85.7, 43.0, -85.7]);
 /** A real box, roughly 0.3° of latitude by 0.4° of longitude (S, W, N, E). */
 const WIDE = Object.freeze([42.85, -85.9, 43.15, -85.5]);
 
-const geoOf = ({ available = true, counts = {}, bbox = DOT } = {}) => ({
-  available, curseCounts: counts, bbox: bbox === null ? undefined : Array.from(bbox),
-});
-const audit = (size, geo, metrics) => auditExpansionCurses(size, geo, {}, null, metrics);
+/** A GeoData as the audit reads it; `sources` becomes `curseSources` only when given. */
+const geoOf = ({ available = true, counts = {}, bbox = DOT, sources } = {}) => {
+  const geo = {
+    available, curseCounts: counts, bbox: bbox === null ? undefined : Array.from(bbox),
+  };
+  if (sources !== undefined) geo.curseSources = sources;
+  return geo;
+};
+/** The expansion audit; `vol1` (the worker's measurements) is passed only when given. */
+const audit = (size, geo, metrics, vol1) => (vol1 === undefined
+  ? auditExpansionCurses(size, geo, {}, null, metrics)
+  : auditExpansionCurses(size, geo, {}, null, metrics, vol1));
 const rowOf = (rows, id) => rows.find((r) => r.id === id);
 
+/** Predicates decided without OpenStreetMap: the map's width and the feed's stops. */
+const NON_OSM = Object.freeze(['distance_gate', 'station_clearance']);
 const GATE_IDS = Object.freeze(EXPANSION_CURSES
   .filter((c) => c.predicateKey === 'distance_gate').map((c) => c.id));
 const COUNT_IDS = Object.freeze(EXPANSION_CURSES
-  .filter((c) => c.predicateKey !== null && c.predicateKey !== 'distance_gate').map((c) => c.id));
-const UNMEASURED_IDS = Object.freeze(['anonymous_benefactor', 'archaeologist',
-  'hide_and_seek_ception', 'post_office', 'queue', 'quill', 'shrewd_critic']);
+  .filter((c) => c.predicateKey !== null && !NON_OSM.includes(c.predicateKey)).map((c) => c.id));
+const UNMEASURED_IDS = Object.freeze(['anonymous_benefactor', 'queue', 'quill', 'shrewd_critic']);
+const CLEARANCE_IDS = Object.freeze(['hide_and_seek_ception']);
 const TWO_SEEKER_IDS = Object.freeze(['hide_and_seek_ception', 'mind_meld',
   'passenger_princess', 'zipped_lip']);
 const SPENDING_IDS = Object.freeze(['anonymous_benefactor', 'post_office']);
@@ -211,12 +236,16 @@ function testCatalogue() {
   ok(!EXPANSION_CURSES.some((c) => c.tier === 1),
     'no Vol. 1 curse is tier 1 (no official removal line)');
 
-  const KEYS = ['animal_habitat', 'commercial_airport', 'distance_gate', 'grocery', 'museum',
-    'shop', 'water_or_coast'];
+  const KEYS = ['animal_habitat', 'commercial_airport', 'distance_gate', 'fruit_source',
+    'historic_structure', 'museum', 'post_office', 'retail_shop', 'station_clearance',
+    'water_or_coast'];
   ok(EXPANSION_CURSES.every((c) => c.predicateKey === null || KEYS.includes(c.predicateKey)),
-    'every predicateKey is null or one of the seven known keys');
+    'every predicateKey is null or one of the ten known keys');
   same([...new Set(EXPANSION_CURSES.map((c) => c.predicateKey).filter(Boolean))].sort(cmpStr),
-    KEYS, 'all seven keys are used');
+    KEYS, 'all ten keys are used');
+  ok(!EXPANSION_CURSES.some((c) => ['grocery', 'shop'].includes(c.predicateKey)),
+    'grocery and shop are no catalogue key: Pomologist and Bargain Hunter reach them only as '
+    + 'fallbacks');
   ok(EXPANSION_CURSES.every((c) => c.pack === 'vol1' && typeof c.spending === 'boolean'
     && (c.minSeekers === 1 || c.minSeekers === 2)), 'pack, spending and minSeekers are well typed');
   same(sortedIds(EXPANSION_CURSES.filter((c) => c.spending)), SPENDING_IDS,
@@ -224,8 +253,24 @@ function testCatalogue() {
   same(sortedIds(EXPANSION_CURSES.filter((c) => c.minSeekers === 2)), TWO_SEEKER_IDS,
     'exactly four curses need two seekers');
   same(sortedIds(EXPANSION_CURSES.filter((c) => c.tier === 3 && c.predicateKey === null)),
-    UNMEASURED_IDS, 'the seven tier-3 rows with no predicate are the unmeasured ones');
-  eq(COUNT_IDS.length, 6, 'six rows read an OpenStreetMap count');
+    UNMEASURED_IDS, 'the four tier-3 rows with no predicate are the unmeasured ones');
+  eq(COUNT_IDS.length, 8, 'eight rows read an OpenStreetMap count');
+  same(COUNT_IDS.slice().sort(cmpStr), ['archaeologist', 'bargain_hunter', 'curious_explorer',
+    'grass_toucher', 'planespotter', 'pomologist', 'post_office', 'seabird'],
+  'the eight count rows');
+  ok(COUNT_IDS.every((id) => byId[id].tier === 3), 'every count row is tier 3');
+  same(sortedIds(EXPANSION_CURSES.filter((c) => c.predicateKey === 'station_clearance')),
+    CLEARANCE_IDS, 'only Hide-And-Seek-Ception reads the station clearance');
+  ok(byId.hide_and_seek_ception.tier === 3 && byId.hide_and_seek_ception.minSeekers === 2,
+    'Hide-And-Seek-Ception stays tier 3 and still needs two seekers');
+
+  // Hide-And-Seek-Ception's distance: two printings, the shorter in metres.
+  same(EXPANSION_STATION_CLEARANCE, { ft: 1000, m: 300 }, 'EXPANSION_STATION_CLEARANCE');
+  ok(Object.isFrozen(EXPANSION_STATION_CLEARANCE), 'EXPANSION_STATION_CLEARANCE is frozen');
+  eq(VOL1_STATION_CLEARANCE_M, 300, 'VOL1_STATION_CLEARANCE_M is the shorter printing');
+  eq(VOL1_STATION_CLEARANCE_M, Math.min(EXPANSION_STATION_CLEARANCE.ft * 0.3048,
+    EXPANSION_STATION_CLEARANCE.m), 'VOL1_STATION_CLEARANCE_M is min(1,000 ft, 300 m) in metres');
+  eq(VOL1_CLEAR_GROUND_RARE_SHARE, 0.05, 'VOL1_CLEAR_GROUND_RARE_SHARE');
 
   // Distance gates.
   same(Object.keys(EXPANSION_DISTANCE_GATES).sort(cmpStr), GATE_IDS.slice().sort(cmpStr),
@@ -245,10 +290,14 @@ function testCatalogue() {
   eq(VOL1_GATE_RARE_SHARE, 0.7, 'VOL1_GATE_RARE_SHARE');
 
   // Wording: our paraphrase of the deciding condition, never the card.
-  eq(byId.pomologist.removalRule, 'The seekers have to find the same kind of fruit. Grocery '
-    + 'stores are the signal, and nothing has to be bought.', 'Pomologist\'s removal rule');
+  eq(byId.pomologist.removalRule, 'The seekers have to find the same kind of fruit. Places '
+    + 'that sell fresh fruit are the signal, and nothing has to be bought.',
+  'Pomologist\'s removal rule names no single source (the fruit layer or the grocery fallback)');
   ok(!/market|fruit tree/i.test(byId.pomologist.removalRule),
     'Pomologist mentions neither markets nor fruit trees');
+  ok(['post_office', 'archaeologist', 'hide_and_seek_ception']
+    .every((id) => !/not in the map files|not tested/i.test(byId[id].removalRule)),
+  'Post Office, Archaeologist and Hide-And-Seek-Ception no longer say they are unmeasured');
   ok(byId.okaihau_express.removalRule === '' && byId.okaihau_express.test === '',
     'Okaihau Express carries no words at all (no lyric can leak)');
   ok(EXPANSION_CURSES.every((c) => !/["“”]/.test(`${c.removalRule}${c.test}`)),
@@ -308,8 +357,9 @@ function testCatalogue() {
   // EXPANSION_INTERPRETATIONS.
   const iIds = EXPANSION_INTERPRETATIONS.map((r) => r.id);
   same(iIds.slice().sort(cmpStr), ['vol1_counts_warn_only', 'vol1_distance_gates', 'vol1_full_pool',
-    'vol1_sources', 'vol1_spending_curses', 'vol1_tiers_are_our_call', 'vol1_trap_details',
-    'vol1_two_seekers_reading', 'vol1_unsettled_costs'], 'the nine Vol. 1 interpretations');
+    'vol1_sources', 'vol1_spending_curses', 'vol1_station_clearance', 'vol1_tiers_are_our_call',
+    'vol1_trap_details', 'vol1_two_seekers_reading', 'vol1_unsettled_costs'],
+  'the ten Vol. 1 interpretations');
   ok(Object.isFrozen(EXPANSION_INTERPRETATIONS)
     && EXPANSION_INTERPRETATIONS.every((r) => Object.isFrozen(r)), 'they are frozen');
   eq(new Set(iIds).size, iIds.length, 'interpretation ids are unique');
@@ -338,6 +388,9 @@ function testCatalogue() {
   'vol1_full_pool quotes 80, 100, 180 and 14');
   ok(textOf('vol1_distance_gates').includes(String(VOL1_GATE_RARE_SHARE)),
     'vol1_distance_gates quotes the 0.7 threshold');
+  ok(['300', '1,000', String(VOL1_CLEAR_GROUND_RARE_SHARE)]
+    .every((s) => textOf('vol1_station_clearance').includes(s)),
+  'vol1_station_clearance quotes 300, 1,000 and the 0.05 threshold');
 }
 
 // ── 2 · the geodata gate ──────────────────────────────────────────────────────
@@ -345,21 +398,29 @@ function testCatalogue() {
 /**
  * A world that answers from memory. `layers` maps a world-file key to a count: 0 is a
  * manifest entry with no file (a genuine zero), n > 0 a memoised reader whose search
- * returns n hits. Every search is tallied, so a run that reads more is caught.
+ * returns n hits, and 'reject' a listed layer whose reader fails (a dead file). Every
+ * search is tallied, in total and per layer, so a run that reads more is caught.
+ * `partial` stamps the manifest as a --only build.
  */
-function stubWorld(layers) {
+function stubWorld(layers, { partial = false } = {}) {
   const manifest = { layers: {} };
+  if (partial) manifest.partial = true;
   const readers = new Map();
-  const calls = { search: 0 };
+  const calls = { search: 0, byKey: {} };
   for (const [key, n] of Object.entries(layers)) {
     if (n === 0) {
       manifest.layers[key] = { features: 0 };
-    } else {
-      manifest.layers[key] = { path: `${key}.fgb`, features: n };
-      readers.set(key, {
-        search: async () => { calls.search++; return Array.from({ length: n }, (_, i) => i); },
-      });
+      continue;
     }
+    manifest.layers[key] = { path: `${key}.fgb`, features: n === 'reject' ? 1 : n };
+    readers.set(key, {
+      search: async () => {
+        calls.search++;
+        calls.byKey[key] = (calls.byKey[key] || 0) + 1;
+        if (n === 'reject') throw new Error(`stub: ${key}.fgb answered 404`);
+        return Array.from({ length: n }, (_, i) => i);
+      },
+    });
   }
   return { world: { manifest, readers, baseUrl: 'stub://world' }, calls };
 }
@@ -369,14 +430,85 @@ const GEO_COUNTS = Object.freeze({
   shop: 4, grocery: 0, newsagent: 3, museum: 2, commercial_airport: 0, coastline: 1,
 });
 const LAYERS = Object.freeze({ curse_water: 2, curse_animal_habitat: 0 });
+/** LAYERS plus the four Vol. 1 layers: fruit 3, historic path-less (0), post 2, retail 5. */
+const VOL1_LAYERS = Object.freeze({
+  ...LAYERS, curse_fruit_source: 3, curse_historic_structure: 0, curse_post_office: 2,
+  curse_retail_shop: 5,
+});
+
+/** curseCounts with its log lines and the sources map captured. */
+async function countsOf(stub, geoCounts, hooks = {}) {
+  const lines = [];
+  const sources = {};
+  const counts = await curseCounts(stub.world, DOT, stubGeo(geoCounts), {
+    log: (level, message) => lines.push(`${level}: ${message}`), sources, ...hooks,
+  });
+  return { counts, lines, sources };
+}
+
+/** `a` minus `b` as multisets, in `a`'s order. */
+function linesAdded(a, b) {
+  const left = new Map();
+  for (const l of b) left.set(l, (left.get(l) || 0) + 1);
+  return a.filter((l) => {
+    const n = left.get(l) || 0;
+    if (n > 0) { left.set(l, n - 1); return false; }
+    return true;
+  });
+}
+
+/**
+ * Per-key value sets an OGR SQL `where` names: `{key: {in, notIn, exists}}`, from its
+ * `IN (...)` and `NOT IN (...)` lists, `= '...'` literals and `IS NOT NULL` terms.
+ */
+function whereValues(where) {
+  const out = {};
+  const slot = (k) => (out[k] ??= { in: new Set(), notIn: new Set(), exists: false });
+  const literals = (s) => [...s.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, '\''));
+  for (const m of where.matchAll(/"?([A-Za-z_][\w:]*)"?\s+(NOT\s+)?IN\s*\(([^)]*)\)/g)) {
+    for (const v of literals(m[3])) slot(m[1])[m[2] ? 'notIn' : 'in'].add(v);
+  }
+  for (const m of where.matchAll(/"?([A-Za-z_][\w:]*)"?\s*=\s*'((?:[^']|'')*)'/g)) {
+    slot(m[1]).in.add(m[2].replace(/''/g, '\''));
+  }
+  for (const m of where.matchAll(/"?([A-Za-z_][\w:]*)"?\s+IS\s+NOT\s+NULL/g)) slot(m[1]).exists = true;
+  return out;
+}
+
+/**
+ * The same sets from an Overpass QL selector: `["k"]` is existence, `["k"="v"]` one
+ * value, `["k"~"^(a|b)$"]` its alternations and `["k"!~"^(a|b)$"]` the excluded ones.
+ */
+function selectorValues(selector) {
+  const out = {};
+  const slot = (k) => (out[k] ??= { in: new Set(), notIn: new Set(), exists: false });
+  for (const m of selector.matchAll(/\["([^"]+)"(?:(=|~|!~)"([^"]*)")?\]/g)) {
+    const [, key, op, value] = m;
+    if (op === undefined) {
+      slot(key).exists = true;
+    } else if (op === '=') {
+      slot(key).in.add(value);
+    } else {
+      const alt = /^\^\((.*)\)\$$/.exec(value);
+      for (const v of alt ? alt[1].split('|') : [value]) slot(key)[op === '~' ? 'in' : 'notIn'].add(v);
+    }
+  }
+  return out;
+}
+
+/** A value-set map as plain sorted data, for `same`. */
+const plainValues = (sets) => Object.fromEntries(Object.keys(sets).sort(cmpStr).map((k) => [k, {
+  in: [...sets[k].in].sort(cmpStr), notIn: [...sets[k].notIn].sort(cmpStr), exists: sets[k].exists,
+}]));
 
 async function testGeodata(head) {
-  section('2 · the geodata gate (a stub world, no requests)');
+  section('2 · the geodata gate (a stub world)');
   const countIds = COUNT_IDS.slice().sort(cmpStr);
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
   // The tables.
   same(EXPANSION_CURSE_PREDICATE_MAP.map(([id]) => id), countIds,
-    'EXPANSION_CURSE_PREDICATE_MAP covers exactly the six count rows, sorted by id');
+    'EXPANSION_CURSE_PREDICATE_MAP covers exactly the eight count rows, sorted by id');
   ok(EXPANSION_CURSE_PREDICATE_MAP.every(([id, p]) => (EXPANSION_CURSES.find((c) => c.id === id) || {})
     .predicateKey === p), 'each map row names its catalogue row\'s predicateKey');
   const catKeys = new Set(GEO_CATEGORIES.map((c) => c.key));
@@ -385,42 +517,179 @@ async function testGeodata(head) {
   const worldPreds = CURSE_WORLD_LAYERS.map(([p]) => p);
   ok(EXPANSION_CURSE_SUMS.every(([, rawKey, countsKey]) => worldPreds.includes(rawKey)
     && catKeys.has(countsKey)), 'each sum reads a base curse layer and an existing category');
+  // Restated here, not read from the table under test: the pack's four layers.
+  same(EXPANSION_CURSE_WORLD_LAYERS, [['fruit_source', 'curse_fruit_source'],
+    ['historic_structure', 'curse_historic_structure'], ['post_office', 'curse_post_office'],
+    ['retail_shop', 'curse_retail_shop']], 'EXPANSION_CURSE_WORLD_LAYERS, sorted by predicate');
+  same(EXPANSION_CURSE_FALLBACKS, [['fruit_source', 'grocery'], ['retail_shop', 'shop']],
+    'EXPANSION_CURSE_FALLBACKS: fruit falls back to grocery, retail to shop');
   const basePreds = new Set(CURSE_PREDICATE_MAP.map(([, p]) => p));
   const vol1Preds = new Set([...EXPANSION_CURSE_FROM_CATEGORY,
     ...EXPANSION_CURSE_SUMS.map(([p]) => p)]);
-  ok(EXPANSION_CURSE_PREDICATE_MAP.every(([, p]) => basePreds.has(p) || vol1Preds.has(p)),
-    'every Vol. 1 predicate is a base predicate or built from data already in hand');
+  const layerPreds = new Set(EXPANSION_CURSE_WORLD_LAYERS.map(([p]) => p));
+  ok(EXPANSION_CURSE_PREDICATE_MAP.every(([, p]) => basePreds.has(p) || vol1Preds.has(p)
+    || layerPreds.has(p)),
+  'every Vol. 1 predicate is a base predicate, a category or sum built from data in hand, '
+    + 'or a Vol. 1 world layer');
+  ok(EXPANSION_CURSE_FALLBACKS.every(([p, fb]) => layerPreds.has(p) && basePreds.has(fb)),
+    'each fallback is a Vol. 1 layer predicate falling back to a base predicate');
+  ok(EXPANSION_CURSE_WORLD_LAYERS.every(([, layer]) => !catKeys.has(layer)
+    && !CURSE_WORLD_LAYERS.some(([, l]) => l === layer)),
+  'no Vol. 1 layer key is a category or a base curse layer (no new GEO_CATEGORIES entry)');
   same(EXPANSION_CURSE_PREDICATE_SELECTORS.map(([k]) => k), [...vol1Preds].sort(cmpStr),
-    'selectors exist for the new predicate keys only');
-  ok(EXPANSION_CURSE_PREDICATE_SELECTORS.every(([, s]) => typeof s === 'string'
-    && s.includes('{{bbox}}')), 'each selector is Overpass QL over {{bbox}}');
+    'data-in-hand selectors exist for the three new data-in-hand keys only');
+  same(EXPANSION_CURSE_LAYER_SELECTORS.map(([k]) => k), EXPANSION_CURSE_WORLD_LAYERS.map(([p]) => p),
+    'EXPANSION_CURSE_LAYER_SELECTORS is keyed and ordered like EXPANSION_CURSE_WORLD_LAYERS');
+  ok(EXPANSION_CURSE_PREDICATE_SELECTORS.concat(EXPANSION_CURSE_LAYER_SELECTORS)
+    .every(([, s]) => typeof s === 'string' && s.includes('{{bbox}}')),
+  'each selector is Overpass QL over {{bbox}}');
   ok(!CURSE_PREDICATE_MAP.some(([id]) => EXPANSION_CURSES.some((c) => c.id === id))
-    && !CURSE_PREDICATE_SELECTORS.some(([k]) => vol1Preds.has(k)),
+    && !CURSE_PREDICATE_SELECTORS.some(([k]) => vol1Preds.has(k) || layerPreds.has(k)),
   'no base curse table gained a Vol. 1 row');
+
+  // PARITY: each layer's selector names exactly the values its build-table `where` reads.
+  let table = null;
+  try {
+    table = JSON.parse(readFileSync(new URL('./osm-world/categories.json', import.meta.url), 'utf8'));
+  } catch (err) {
+    ok(false, `tools/osm-world/categories.json is readable (${err && err.message})`);
+  }
+  if (table) {
+    const curseLayers = Object.fromEntries(table.curse_layers.map((e) => [e.key, e]));
+    const selectorOf = Object.fromEntries(EXPANSION_CURSE_LAYER_SELECTORS);
+    for (const [p, layer] of EXPANSION_CURSE_WORLD_LAYERS) {
+      const entry = curseLayers[layer];
+      ok(entry !== undefined && entry.count_only === true,
+        `categories.json carries ${layer} as a count_only curse layer`);
+      if (!entry) continue;
+      const fromWhere = plainValues(whereValues(entry.where));
+      same(plainValues(selectorValues(selectorOf[p])), fromWhere,
+        `${p}: the selector names exactly the values of ${layer}'s where`);
+      ok(Object.keys(fromWhere).length > 0
+        && Object.keys(fromWhere).every((k) => ['shop', 'amenity', 'historic', 'post_office']
+          .includes(k)), `${layer}'s where reads only shop, amenity, historic or post_office`);
+    }
+    const historic = whereValues((curseLayers.curse_historic_structure || { where: '' }).where);
+    const retail = whereValues((curseLayers.curse_retail_shop || { where: '' }).where);
+    ok(historic.historic !== undefined && historic.historic.in.size === 58
+      && historic.historic.in.has('heritage') && historic.historic.in.has('stone'),
+    'the historic allowlist is 58 values, heritage and stone among them');
+    ok(retail.shop !== undefined && retail.shop.exists && retail.shop.notIn.size === 33
+      && !retail.shop.notIn.has('energy') && !retail.shop.notIn.has('telecommunication'),
+    'the retail denylist is 33 service values; energy and telecommunication are kept');
+  }
 
   // curseCounts, OFF.
   const offStub = stubWorld(LAYERS);
-  const off = await curseCounts(offStub.world, DOT, stubGeo(GEO_COUNTS), {});
+  const offRun = await countsOf(offStub, GEO_COUNTS);
+  const off = offRun.counts;
   same(Object.keys(off).sort(cmpStr), ['bird_guide', 'egg_partner', 'impressionable_consumer',
     'lemon_phylactery', 'ransom_note', 'water_weight', 'zoologist'], 'OFF answers the base keys only');
   ok(!Object.keys(off).some((id) => EXPANSION_CURSES.some((c) => c.id === id)),
     'OFF answers no Vol. 1 curse');
+  same(offRun.sources, {}, 'OFF fills no sources');
   for (const loose of [1, 'true', 'yes']) {
-    const s = stubWorld(LAYERS);
-    same(await curseCounts(s.world, DOT, stubGeo(GEO_COUNTS), { expansionVol1: loose }), off,
-      `hooks.expansionVol1 = ${JSON.stringify(loose)} is OFF (only true opens the gate)`);
+    const s = stubWorld(VOL1_LAYERS);
+    const r = await countsOf(s, GEO_COUNTS, { expansionVol1: loose });
+    ok(JSON.stringify(r.counts) === JSON.stringify(off) && JSON.stringify(r.sources) === '{}'
+      && s.calls.search === offStub.calls.search,
+    `hooks.expansionVol1 = ${JSON.stringify(loose)} is OFF (only true opens the gate)`);
   }
+  // OFF reads none of the four Vol. 1 layers, even where the manifest lists them.
+  const offAll = stubWorld(VOL1_LAYERS);
+  const offAllRun = await countsOf(offAll, GEO_COUNTS);
+  ok(JSON.stringify(offAllRun.counts) === JSON.stringify(off)
+    && EXPANSION_CURSE_WORLD_LAYERS.every(([, layer]) => !offAll.calls.byKey[layer])
+    && offAll.calls.search === offStub.calls.search,
+  'OFF on a world listing the Vol. 1 layers: zero searches on them, the same keys and order');
+  same(offAllRun.lines, offRun.lines, 'OFF logs nothing about the Vol. 1 layers');
 
-  // curseCounts, ON.
+  // curseCounts, ON, on a world WITHOUT the Vol. 1 layers (every world merged before them).
   const onStub = stubWorld(LAYERS);
-  const on = await curseCounts(onStub.world, DOT, stubGeo(GEO_COUNTS), { expansionVol1: true });
+  const onRun = await countsOf(onStub, GEO_COUNTS, { expansionVol1: true });
+  const on = onRun.counts;
   ok(Object.keys(off).every((k) => on[k] === off[k]), 'ON leaves every base key as OFF had it');
-  same(Object.fromEntries(countIds.map((id) => [id, on[id]])), {
+  same(Object.fromEntries(countIds.filter((id) => has(on, id)).map((id) => [id, on[id]])), {
     bargain_hunter: 4, curious_explorer: 2, grass_toucher: 0, planespotter: 0, pomologist: 0,
     seabird: 3,
-  }, 'ON answers the six count rows: shops, museums, green cover, airports, groceries, water + coast');
+  }, 'ON, no Vol. 1 layers: six rows, with Bargain Hunter on every shop and Pomologist on '
+    + 'groceries');
+  ok(!has(on, 'archaeologist') && !has(on, 'post_office'),
+    'ON, no Vol. 1 layers: Post Office and Archaeologist are not answered');
   eq(Object.keys(on).length, Object.keys(off).length + 6, 'ON adds exactly six keys');
   eq(onStub.calls.search, offStub.calls.search, 'ON makes no range request OFF does not');
+  same(onRun.sources, {
+    archaeologist: null, bargain_hunter: 'shop', curious_explorer: 'museum',
+    grass_toucher: 'animal_habitat', planespotter: 'commercial_airport', pomologist: 'grocery',
+    post_office: null, seabird: 'water_or_coast',
+  }, 'ON, no Vol. 1 layers: sources name the fallbacks, and null for the two with no stand-in');
+  same(linesAdded(onRun.lines, offRun.lines), EXPANSION_CURSE_WORLD_LAYERS
+    .map(([p, layer]) => `warn: curse predicate ${p}: no ${layer} layer in the manifest`),
+  'ON, no Vol. 1 layers: one warn line per missing layer, in table order, and nothing else');
+
+  // ON on a world that lists them: historic path-less (a genuine 0), the others read.
+  const allStub = stubWorld(VOL1_LAYERS);
+  const allRun = await countsOf(allStub, GEO_COUNTS, { expansionVol1: true });
+  same(Object.fromEntries(countIds.map((id) => [id, allRun.counts[id]])), {
+    archaeologist: 0, bargain_hunter: 5, curious_explorer: 2, grass_toucher: 0,
+    planespotter: 0, pomologist: 3, post_office: 2, seabird: 3,
+  }, 'ON with the Vol. 1 layers: all eight rows, four from their own layers');
+  same(allRun.sources, {
+    archaeologist: 'historic_structure', bargain_hunter: 'retail_shop',
+    curious_explorer: 'museum', grass_toucher: 'animal_habitat',
+    planespotter: 'commercial_airport', pomologist: 'fruit_source', post_office: 'post_office',
+    seabird: 'water_or_coast',
+  }, 'ON with the Vol. 1 layers: sources name the four layer predicates');
+  eq(allStub.calls.search, offStub.calls.search + 3,
+    'ON with the Vol. 1 layers: one search per present layer, none for the path-less one');
+  same(linesAdded(allRun.lines, offRun.lines), [], 'ON with the Vol. 1 layers: no new log line');
+  ok(Object.keys(off).every((k) => allRun.counts[k] === off[k]),
+    'ON with the Vol. 1 layers: every base key as OFF had it');
+  const noSources = await curseCounts(stubWorld(VOL1_LAYERS).world, DOT, stubGeo(GEO_COUNTS),
+    { expansionVol1: true });
+  same(noSources, allRun.counts, 'hooks.sources omitted: the same counts');
+
+  // A dead Vol. 1 layer costs only its own predicate, which falls back where it can.
+  const deadRetail = await countsOf(stubWorld({ ...VOL1_LAYERS, curse_retail_shop: 'reject' }),
+    GEO_COUNTS, { expansionVol1: true });
+  ok(deadRetail.counts.bargain_hunter === 4 && deadRetail.sources.bargain_hunter === 'shop',
+    'a rejecting curse_retail_shop: Bargain Hunter falls back to every shop (4)');
+  ok(deadRetail.counts.pomologist === 3 && deadRetail.counts.post_office === 2
+    && deadRetail.counts.archaeologist === 0,
+  'a rejecting curse_retail_shop: the other Vol. 1 layers are still read');
+  eq(deadRetail.lines.filter((l) => /^warn: /.test(l) && l.includes('curse_retail_shop')).length, 1,
+    'a rejecting curse_retail_shop: one warn line names the layer');
+  const deadPost = await countsOf(stubWorld({ ...VOL1_LAYERS, curse_post_office: 'reject' }),
+    GEO_COUNTS, { expansionVol1: true });
+  ok(!has(deadPost.counts, 'post_office') && !has(deadPost.sources, 'post_office'),
+    'a rejecting curse_post_office: Post Office unanswered and no source key (no stand-in)');
+
+  // A partial manifest (a --only build) without the layers: absent is "not built".
+  const partialOff = await countsOf(stubWorld(LAYERS, { partial: true }), GEO_COUNTS);
+  const partialOn = await countsOf(stubWorld(LAYERS, { partial: true }), GEO_COUNTS,
+    { expansionVol1: true });
+  ok(partialOn.sources.post_office === null && !has(partialOn.counts, 'post_office')
+    && Object.keys(partialOff.counts).every((k) => partialOn.counts[k] === partialOff.counts[k])
+    && JSON.stringify(partialOff.counts) === JSON.stringify(off),
+  'a partial manifest without the Vol. 1 layers: Post Office source null, base untouched');
+
+  // No grocery category and no fruit layer: no count, but the source still names the
+  // fallback, so the row keeps the grocery words it had before the Vol. 1 layers.
+  const noGrocery = { ...GEO_COUNTS };
+  delete noGrocery.grocery;
+  const ng = await countsOf(stubWorld(LAYERS), noGrocery, { expansionVol1: true });
+  ok(!has(ng.counts, 'pomologist') && ng.sources.pomologist === 'grocery',
+    'no grocery category and no fruit layer: Pomologist has no count, its source names grocery');
+  const noShop = { ...GEO_COUNTS };
+  delete noShop.shop;
+  const ns = await countsOf(stubWorld(LAYERS), noShop, { expansionVol1: true });
+  ok(!has(ns.counts, 'bargain_hunter') && ns.sources.bargain_hunter === 'shop',
+    'no shop category and no retail layer: Bargain Hunter has no count, its source names shop');
+  // A listed fruit layer that throws, with no grocery either: nothing answered, no source.
+  const deadFruit = await countsOf(stubWorld({ ...VOL1_LAYERS, curse_fruit_source: 'reject' }),
+    noGrocery, { expansionVol1: true });
+  ok(!has(deadFruit.counts, 'pomologist') && !has(deadFruit.sources, 'pomologist'),
+    'a rejecting curse_fruit_source and no grocery: Pomologist absent, no source key');
 
   // Absent is not zero.
   const noCoast = { ...GEO_COUNTS };
@@ -440,6 +709,12 @@ async function testGeodata(head) {
   if (head) {
     const h = await head.geodata.curseCounts(stubWorld(LAYERS).world, DOT, stubGeo(GEO_COUNTS), {});
     same(off, h, 'OFF curseCounts is HEAD\'s, key order included');
+    const hAll = await head.geodata.curseCounts(stubWorld(VOL1_LAYERS).world, DOT,
+      stubGeo(GEO_COUNTS), {});
+    same(offAllRun.counts, hAll, 'OFF on a world listing the Vol. 1 layers is HEAD\'s OFF');
+    const hOn = await head.geodata.curseCounts(stubWorld(LAYERS).world, DOT, stubGeo(GEO_COUNTS),
+      { expansionVol1: true });
+    same(on, hOn, 'ON on a world without the Vol. 1 layers is HEAD\'s ON, key order included');
     same(GEO_CATEGORIES, head.geodata.GEO_CATEGORIES, 'GEO_CATEGORIES is HEAD\'s (no new category)');
     same([CURSE_PREDICATE_MAP, CURSE_PREDICATE_SELECTORS, CURSE_WORLD_LAYERS, CURSE_FROM_CATEGORY,
       CURSE_FROM_DENSITY, CURSE_CATEGORY_ALIASES],
@@ -448,7 +723,7 @@ async function testGeodata(head) {
       head.geodata.CURSE_FROM_DENSITY, head.geodata.CURSE_CATEGORY_ALIASES],
     'the base curse tables are HEAD\'s');
   } else {
-    skip('OFF curseCounts and the base tables against HEAD (pass --head <dir>)');
+    skip('OFF and pre-rebuild ON curseCounts and the base tables against HEAD (pass --head <dir>)');
   }
 }
 
@@ -493,26 +768,49 @@ function testAuditShape() {
   'every interpId names a Vol. 1 interpretation that lists the curse');
   const cat = Object.fromEntries(EXPANSION_CURSES.map((c) => [c.id, c]));
   ok(rows.every((r) => (r.interpId === 'vol1_distance_gates') === GATE_IDS.includes(r.id)
-    && (r.interpId === 'vol1_counts_warn_only') === COUNT_IDS.includes(r.id)
-    && (r.interpId === 'vol1_two_seekers_reading') === (cat[r.id].minSeekers === 2)
+    && (r.interpId === 'vol1_counts_warn_only') === (COUNT_IDS.includes(r.id) && !cat[r.id].spending)
+    && (r.interpId === 'vol1_two_seekers_reading') === (cat[r.id].minSeekers === 2
+      && !CLEARANCE_IDS.includes(r.id))
+    && (r.interpId === 'vol1_station_clearance') === CLEARANCE_IDS.includes(r.id)
     && (r.interpId === 'vol1_spending_curses') === cat[r.id].spending
     && (r.interpId === 'vol1_unsettled_costs') === EXPANSION_DECK.unsettledCurseIds.includes(r.id)),
-  'interpIds follow the gate, count, two-seeker, spending and unsettled flags');
-  ok(rows.filter((r) => r.interpId === 'vol1_tiers_are_our_call').map((r) => r.id).join()
-    === UNMEASURED_IDS
-      .filter((id) => !SPENDING_IDS.includes(id) && !TWO_SEEKER_IDS.includes(id)).join(),
-  'the other unmeasured rows link vol1_tiers_are_our_call');
+  'interpIds follow the gate, count, clearance, two-seeker, spending and unsettled flags');
+  same(rows.filter((r) => r.interpId === 'vol1_tiers_are_our_call').map((r) => r.id),
+    ['queue', 'quill', 'shrewd_critic'],
+    'the unmeasured rows that are neither spending nor two-seeker link vol1_tiers_are_our_call');
+  ok((interp.vol1_station_clearance || { affects: [] }).affects.includes('hide_and_seek_ception'),
+    'vol1_station_clearance lists Hide-And-Seek-Ception');
+  ok((interp.vol1_two_seekers_reading || { affects: [] }).affects.includes('hide_and_seek_ception'),
+    'vol1_two_seekers_reading still lists Hide-And-Seek-Ception (the two-seeker fact stays)');
 
-  // Predicate strings: a base key reuses the base row's words unchanged.
+  // Predicate strings: a base key reuses the base row's words unchanged; with no known
+  // source Pomologist and Bargain Hunter print their own layers' words, and on the
+  // grocery and shop fallbacks the base rows' words.
   const basePred = Object.fromEntries(CURSES.map((c, i) => [c.predicateKey, base[i].predicate]));
-  ok(rows.filter((r) => ['shop', 'grocery', 'animal_habitat'].includes(cat[r.id].predicateKey))
-    .every((r) => r.predicate === basePred[cat[r.id].predicateKey]),
-  'shop, grocery and green-cover rows print the base predicate words');
-  ok(rows.filter((r) => ['museum', 'commercial_airport', 'water_or_coast']
-    .includes(cat[r.id].predicateKey))
-    .every((r) => r.predicate.startsWith('OSM: ')), 'the new OSM keys print OSM words');
+  eq(rowOf(rows, 'grass_toucher').predicate, basePred.animal_habitat,
+    'Grass-Toucher prints the base animal-habitat words');
+  const fallback = audit(size, geoOf({ sources: { pomologist: 'grocery', bargain_hunter: 'shop' } }),
+    metrics);
+  ok(rowOf(fallback, 'pomologist').predicate === basePred.grocery
+    && rowOf(fallback, 'bargain_hunter').predicate === basePred.shop,
+  'on the grocery and shop fallbacks they print the base grocery and shop words');
+  const own = audit(size, geoOf({
+    sources: { pomologist: 'fruit_source', bargain_hunter: 'retail_shop' } }), metrics);
+  ok(rowOf(rows, 'pomologist').predicate === rowOf(own, 'pomologist').predicate
+    && rowOf(rows, 'bargain_hunter').predicate === rowOf(own, 'bargain_hunter').predicate,
+  'with no source they print their own layers\' words, as on their own layers');
+  ok(rowOf(own, 'pomologist').predicate !== basePred.grocery
+    && /amenity=marketplace/.test(rowOf(own, 'pomologist').predicate)
+    && rowOf(own, 'bargain_hunter').predicate !== basePred.shop
+    && /except/.test(rowOf(own, 'bargain_hunter').predicate),
+  'the fruit-seller and retail words differ from the base ones and say what they count');
+  ok(rows.filter((r) => ['museum', 'commercial_airport', 'water_or_coast', 'fruit_source',
+    'historic_structure', 'post_office', 'retail_shop'].includes(cat[r.id].predicateKey))
+    .every((r) => r.predicate.startsWith('OSM: ')), 'the Vol. 1 OSM keys print OSM words');
   ok(rows.filter((r) => GATE_IDS.includes(r.id)).every((r) => r.predicate.startsWith('Geometry: ')),
     'gate rows print Geometry words');
+  ok(rows.filter((r) => CLEARANCE_IDS.includes(r.id)).every((r) => r.predicate.startsWith('GTFS: ')),
+    'the clearance row prints GTFS words');
   ok(rows.filter((r) => UNMEASURED_IDS.includes(r.id))
     .every((r) => r.predicate.startsWith('Not measured: ')),
     'unmeasured rows say what is not measured');
@@ -657,7 +955,7 @@ function testGates() {
     'a stray count keyed by a gate id is ignored');
 }
 
-function testSignals() {
+function testSignals(head) {
   section('3c · auditExpansionCurses: counts, unmeasured and static rows');
   const size = sizeOf('medium');
   const metrics = { diameterM: 1e7 };
@@ -672,9 +970,11 @@ function testSignals() {
     unavailable: audit(size, geoOf({ available: false, counts: zeros }), metrics),
   };
   const pick = (rows, ids) => rows.filter((r) => ids.includes(r.id));
+  const cat = Object.fromEntries(EXPANSION_CURSES.map((c) => [c.id, c]));
+  const NOT_AVAILABLE = 'The count was not available on this run.';
 
   for (const id of COUNT_IDS) {
-    const c = EXPANSION_CURSES.find((x) => x.id === id);
+    const c = cat[id];
     const z = rowOf(states.zero, id);
     ok(z.action === 'warn' && z.count === 0 && z.explain.lead !== '' && z.degrade === null
       && z.explain.detail.startsWith(`${c.removalRule} `)
@@ -686,7 +986,7 @@ function testSignals() {
     for (const key of ['absent', 'nullCounts']) {
       const n = rowOf(states[key], id);
       ok(n.action === 'keep' && n.count === null && n.degrade === 'osm_not_queried'
-        && n.explain.detail === `${c.removalRule} The count was not available on this run.`,
+        && n.explain.detail === `${c.removalRule} ${NOT_AVAILABLE}`,
       `${id}: ${key === 'absent' ? 'an absent' : 'a null'} count keeps it, osm_not_queried`);
     }
     const u = rowOf(states.unavailable, id);
@@ -697,8 +997,10 @@ function testSignals() {
     'no count row is ever removed');
   eq(rowOf(states.zero, 'planespotter').facts.find((f) => f.icon === 'circle-minus')?.text,
     'none inside the border', 'Planespotter says the airport may sit outside the border');
-  ok(!/market|fruit tree/i.test(rowOf(states.zero, 'pomologist').why),
-    'Pomologist\'s zero note mentions neither markets nor fruit trees');
+  ok(!/fruit tree/i.test(rowOf(states.zero, 'pomologist').why),
+    'Pomologist\'s zero note mentions no fruit trees (markets are counted now)');
+  ok(pick(states.zero, ['post_office']).every((r) => r.facts.some((f) => f.text === 'costs money')),
+    'Post Office\'s zero still carries "costs money"');
 
   for (const [key, rows] of Object.entries(states)) {
     ok(pick(rows, UNMEASURED_IDS).every((r) => r.action === 'keep' && r.count === null
@@ -709,10 +1011,466 @@ function testSignals() {
     `tier-4 rows keep with no count and no degrade (${key})`);
   }
   same(sortedIds(states.zero.filter((r) => r.unmeasured)), UNMEASURED_IDS,
-    'unmeasured is true on exactly the seven unmeasured rows');
+    'unmeasured is true on exactly the four unmeasured rows (no sources given)');
   ok(states.zero.every((r) => r.tier !== 4
     || r.explain.detail === EXPANSION_CURSES.find((c) => c.id === r.id).removalRule),
   'a tier-4 row\'s detail is its removal rule');
+
+  // The grocery and shop fallbacks: HEAD's wording, word for word. Pomologist's removal
+  // rule at a32256f named grocery stores, so its fallback rows keep that rule.
+  const FALLBACK = Object.freeze({ pomologist: 'grocery', bargain_hunter: 'shop' });
+  const OWN = Object.freeze({ pomologist: 'fruit_source', bargain_hunter: 'retail_shop' });
+  const HEAD_POMOLOGIST_RULE = 'The seekers have to find the same kind of fruit. Grocery '
+    + 'stores are the signal, and nothing has to be bought.';
+  const fbZero = audit(size, geoOf({ counts: zeros, sources: FALLBACK }), metrics);
+  const pz = rowOf(fbZero, 'pomologist');
+  ok(pz.action === 'warn' && pz.explain.lead === 'no grocery mapped here'
+    && pz.explain.detail === `${HEAD_POMOLOGIST_RULE} No grocery is mapped inside the `
+      + 'border, so fruit would have to come from somewhere this count does not see.'
+    && pz.facts.some((f) => f.text === 'none mapped' && f.variant === 'warning'),
+  'Pomologist on the grocery fallback: a zero keeps its old lead, rule and detail');
+  const fbSome = rowOf(audit(size, geoOf({ counts: fives, sources: FALLBACK }), metrics),
+    'pomologist');
+  const fbNone = rowOf(audit(size, geoOf({ counts: {}, sources: FALLBACK }), metrics),
+    'pomologist');
+  ok(fbSome.action === 'keep' && fbSome.explain.detail === HEAD_POMOLOGIST_RULE
+    && fbNone.action === 'keep' && fbNone.count === null && fbNone.degrade === 'osm_not_queried'
+    && fbNone.explain.detail === `${HEAD_POMOLOGIST_RULE} ${NOT_AVAILABLE}`,
+  'Pomologist on the grocery fallback: a count, or none, keeps a32256f\'s removal rule');
+  const ownSome = rowOf(audit(size, geoOf({ counts: fives, sources: OWN }), metrics), 'pomologist');
+  ok(ownSome.explain.detail === cat.pomologist.removalRule
+    && !ownSome.why.includes('Grocery stores'),
+  'Pomologist on its own layer prints the catalogue rule, which names no grocery stores');
+  const bz = rowOf(fbZero, 'bargain_hunter');
+  ok(bz.action === 'warn' && bz.explain.lead === 'no shops mapped here'
+    && bz.explain.detail === `${cat.bargain_hunter.removalRule} No shop of any kind is mapped `
+      + 'inside the border. It is still never auto-removed.'
+    && bz.facts.some((f) => f.text === 'none mapped' && f.variant === 'warning'),
+  'Bargain Hunter on the shop fallback: a zero keeps its old lead and detail');
+
+  // Their own layers' zeros (no source known reads the same).
+  for (const [label, sources] of [['their own layers', OWN], ['no source known', undefined]]) {
+    const rows = audit(size, geoOf({ counts: zeros, sources }), metrics);
+    const p = rowOf(rows, 'pomologist');
+    const b = rowOf(rows, 'bargain_hunter');
+    ok(p.action === 'warn' && p.explain.lead === 'no fruit seller mapped here'
+      && /market/.test(p.why) && !/fruit tree/i.test(p.why),
+    `Pomologist on ${label}: a zero says no fruit seller, markets included`);
+    ok(b.action === 'warn' && b.explain.lead === 'no shop selling goods mapped here',
+      `Bargain Hunter on ${label}: a zero says no shop selling goods`);
+  }
+
+  // A world without the Post Office or Archaeologist layer: not measured, never a degrade.
+  const ABSENT = [
+    ['post_office', 'These map files carry no post-office layer, so check your map app.',
+      'Not measured: these map files have no post-office layer'],
+    ['archaeologist', 'These map files carry no historic-structure layer, so judge your own area.',
+      'Not measured: these map files have no historic-structure layer'],
+  ];
+  const absentRows = audit(size,
+    geoOf({ counts: {}, sources: { post_office: null, archaeologist: null } }), metrics);
+  for (const [id, sentence, predicate] of ABSENT) {
+    const r = rowOf(absentRows, id);
+    ok(r.action === 'keep' && r.count === null && r.degrade === null && r.unmeasured === true
+      && r.explain.lead === '' && r.explain.detail === `${cat[id].removalRule} ${sentence}`
+      && r.predicate === predicate,
+    `${id} with its layer absent: keep, not measured, with the advice sentence`);
+  }
+  ok(rowOf(absentRows, 'post_office').facts.some((f) => f.text === 'costs money'),
+    'Post Office with its layer absent still carries "costs money"');
+  same(sortedIds(absentRows.filter((r) => r.unmeasured)),
+    [...UNMEASURED_IDS, 'archaeologist', 'post_office'].sort(cmpStr),
+    'with both layers absent, those two join the four unmeasured rows');
+
+  // Sources the row cannot have are ignored.
+  for (const [label, sources] of [['a null source', { pomologist: null }],
+    ['a bogus shop source', { pomologist: 'shop' }]]) {
+    const r = rowOf(audit(size, geoOf({ counts: zeros, sources }), metrics), 'pomologist');
+    ok(r.explain.lead === 'no fruit seller mapped here' && r.unmeasured === false
+      && r.predicate === rowOf(audit(size, geoOf({ sources: OWN }), metrics), 'pomologist').predicate,
+    `Pomologist ignores ${label}`);
+  }
+  // With the map files unavailable no source is read: every count row is osm_unavailable.
+  const deadRows = audit(size, geoOf({ available: false, counts: zeros,
+    sources: { post_office: null, archaeologist: null, ...FALLBACK } }), metrics);
+  ok(pick(deadRows, COUNT_IDS).every((r) => r.action === 'keep' && r.count === null
+    && r.degrade === 'osm_unavailable' && r.unmeasured === false),
+  'geo unavailable: sources are ignored and every count row is osm_unavailable');
+  const ownWords = audit(size, geoOf({ sources: OWN }), metrics);
+  ok(['pomologist', 'bargain_hunter'].every((id) => rowOf(deadRows, id).predicate
+    === rowOf(ownWords, id).predicate),
+  'geo unavailable: Pomologist and Bargain Hunter print their own layers\' words');
+
+  if (head) {
+    // The fallback rows are HEAD's rows, on every count state geo can be available in.
+    const ids = ['bargain_hunter', 'pomologist'];
+    const headRows = (counts, available = true) => pick(head.audit.auditExpansionCurses(size,
+      geoOf({ available, counts }), {}, null, metrics), ids);
+    for (const n of [0, 5]) {
+      for (const m of [0, 5]) {
+        const counts = { pomologist: n, bargain_hunter: m };
+        same(pick(audit(size, geoOf({ counts, sources: FALLBACK }), metrics), ids),
+          headRows(counts), `the fallback rows are HEAD's (pomologist ${n}, bargain_hunter ${m})`);
+      }
+    }
+    same(pick(audit(size, geoOf({ counts: {}, sources: FALLBACK }), metrics), ids),
+      headRows({}), 'the fallback rows are HEAD\'s with no count (osm_not_queried)');
+    // Geo unavailable: no source is known, so the rows print their own layers' words:
+    // the predicate, and Pomologist's removal rule (a32256f's named grocery stores).
+    const was = headRows(zeros, false);
+    const now = pick(audit(size, geoOf({ available: false, counts: zeros, sources: FALLBACK }),
+      metrics), ids);
+    const fields = (r) => JSON.stringify([r.action, r.count, r.degrade, r.explain.lead,
+      r.facts]);
+    ok(now.length === 2 && now.every((r, i) => fields(r) === fields(was[i])
+      && r.degrade === 'osm_unavailable' && r.count === null),
+    'geo unavailable: action, count, degrade, lead and facts are HEAD\'s');
+    ok(rowOf(now, 'bargain_hunter').explain.detail === rowOf(was, 'bargain_hunter').explain.detail
+      && rowOf(now, 'pomologist').explain.detail === rowOf(was, 'pomologist').explain.detail
+        .replace(HEAD_POMOLOGIST_RULE, cat.pomologist.removalRule)
+      && rowOf(was, 'pomologist').explain.detail.startsWith(HEAD_POMOLOGIST_RULE),
+    'geo unavailable: the detail is HEAD\'s but for Pomologist\'s own-layer removal rule');
+    ok(now.every((r) => r.predicate === rowOf(ownWords, r.id).predicate
+      && r.predicate !== (was.find((w) => w.id === r.id) || {}).predicate),
+    'geo unavailable: the predicate is the fruit-seller and retail words');
+  } else {
+    skip('the grocery and shop fallback rows against HEAD (pass --head <dir>)');
+  }
+}
+
+// ── 3e · Hide-And-Seek-Ception ────────────────────────────────────────────────
+
+function testClearanceAudit() {
+  section('3e · auditExpansionCurses: Hide-And-Seek-Ception, measured from the feed');
+  const size = sizeOf('medium');
+  const metrics = { diameterM: 1e7 };
+  const c = EXPANSION_CURSES.find((x) => x.id === 'hide_and_seek_ception');
+  const M = VOL1_STATION_CLEARANCE_M;
+  /** A StationClearance as worker.js hands it over, with one field overridden. `openSqM`
+   *  (the exact test) is zero exactly when the share is, unless overridden. */
+  const sc = (share, over = {}) => ({ stationClearance: {
+    clearanceM: M, area: 'box', cellM: 20, rows: 100, cols: 100, cells: 10000, stops: 9,
+    coverM: 284.8, clearShare: share, clearSqM: Number(share) * 4e6,
+    openSqM: Number(share) === 0 ? 0 : Math.min(4e6, Number(share) * 4e6 + 2e5), areaSqM: 4e6,
+    ...over,
+  } });
+  const row = (vol1, geo = geoOf()) => rowOf(audit(size, geo, metrics, vol1), c.id);
+  const texts = (r) => r.facts.map((f) => f.text);
+  const TWO = 'needs two or more seekers';
+
+  for (const [label, vol1] of [['no vol1 argument', undefined],
+    ['stationClearance null', { stationClearance: null }], ['a NaN share', sc(Number.NaN)],
+    ['a negative share', sc(-0.1)], ['a share above 1', sc(1.2)], ['a string share', sc('0.3')],
+    ['a measurement at 304.8 m', sc(0.3, { clearanceM: 304.8 })],
+    ['no openSqM', sc(0.3, { openSqM: undefined })], ['a NaN openSqM', sc(0.3, { openSqM: NaN })],
+    ['a negative openSqM', sc(0.3, { openSqM: -1 })]]) {
+    const r = row(vol1);
+    ok(r.action === 'keep' && r.degrade === 'not_evaluated' && r.count === null
+      && r.explain.lead === ''
+      && r.explain.detail === `${c.removalRule} Ground away from every stop was not measured `
+        + 'on this run.'
+      && JSON.stringify(texts(r)) === JSON.stringify([TWO]),
+    `${label}: keep, not_evaluated, the "not measured" detail`);
+  }
+
+  const none = row(sc(0));
+  ok(none.action === 'warn' && none.degrade === null && none.count === null
+    && none.explain.lead === 'no ground far enough from every stop'
+    && none.facts.some((f) => f.text === 'none inside the border' && f.variant === 'warning'
+      && f.icon === 'circle-minus')
+    && none.explain.detail.includes(`${num(M)} m`),
+  'a share of 0 warns: no ground far enough from every stop');
+
+  // "None" is the exact test alone: a zero estimate beside open ground is "almost none".
+  const sliver = row(sc(0, { openSqM: 1e4 }));
+  ok(sliver.action === 'warn' && sliver.explain.lead === 'little ground far enough from every stop'
+    && texts(sliver).includes('almost none of the border clear of stops')
+    && !texts(sliver).includes('none inside the border'),
+  'a zero share beside open ground (openSqM > 0) warns "almost none", never "none"');
+  const strayNone = row(sc(0.3, { openSqM: 0 }));
+  ok(strayNone.action === 'warn' && strayNone.explain.lead === 'no ground far enough from every stop',
+    'openSqM 0 decides "none" (the exact test), whatever the estimate');
+  const tiny = row(sc(0.0004));
+  ok(tiny.action === 'warn' && tiny.explain.lead === 'little ground far enough from every stop'
+    && texts(tiny).includes('almost none of the border clear of stops')
+    && tiny.why.includes('Almost none') && tiny.why.includes('300 m')
+    && !/0\.0%|less than 0\.1%/i.test(tiny.why),
+  'a share under 0.1% warns and prints "almost none", not a figure');
+  for (const [share, text, action] of [[0.01, '1.0%', 'warn'], [0.049, '4.9%', 'warn'],
+    [0.0499, '4.9%', 'warn'], [0.05, '5.0%', 'keep'], [0.4, '40.0%', 'keep']]) {
+    const r = row(sc(share));
+    const fact = r.facts.find((f) => f.text.endsWith(' of the border clear of stops'));
+    ok(r.action === action && r.degrade === null && r.count === null
+      && fact !== undefined && fact.text === `${text} of the border clear of stops`
+      && fact.variant === (action === 'warn' ? 'warning' : 'neutral')
+      && r.why.includes(text) && (action === 'keep') === (r.explain.lead === ''),
+    `a share of ${share}: ${action}, "${text} of the border clear of stops"`);
+  }
+  for (const s of [0.0499, 0.0499999999999, 0.05 - Number.EPSILON]) {
+    const edge = row(sc(s));
+    ok(edge.action === 'warn' && !JSON.stringify([edge.why, edge.facts]).includes('5.0%')
+      && texts(edge).includes('4.9% of the border clear of stops'),
+    `a flagged ${s} prints 4.9%, never 5.0% (rounded down, capped under the threshold)`);
+  }
+
+  const sweep = [];
+  for (let i = 0; i <= 100; i++) sweep.push(row(sc(i / 100)), row(sc(i / 10000)));
+  ok(sweep.every((r) => r.action !== 'remove' && r.action !== 'player-choice'),
+    'no share ever removes the curse');
+  ok(sweep.every((r) => texts(r).includes(TWO)), 'every share keeps the two-seekers fact');
+  ok(sweep.every((r) => explainHolds(r.explain.lead, r.facts, r.why)),
+    'Explain rule: every number in the lead or a fact is in why');
+
+  const dead = row(sc(0), geoOf({ available: false, counts: { hide_and_seek_ception: 3 } }));
+  ok(dead.action === 'warn' && dead.degrade === null && dead.count === null,
+    'with the map files unavailable it still decides from the feed, no degrade');
+  const stray = row(sc(0.4), geoOf({ counts: { hide_and_seek_ception: 0 } }));
+  ok(stray.action === 'keep' && stray.count === null,
+    'a stray count keyed by the curse id is ignored');
+  ok(rowOf(audit(size, geoOf(), metrics, sc(0.2)), c.id).interpId === 'vol1_station_clearance'
+    && rowOf(audit(size, geoOf(), metrics, sc(0.2)), c.id).unmeasured === false,
+  'it links the station-clearance reading (what flags it) and is not an unmeasured row');
+}
+
+// ── 3f · the station-clearance grid ───────────────────────────────────────────
+
+/** A seeded uniform generator (mulberry32), so the big fixture is the same every run. */
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function testStationClearance() {
+  section('3f · stationClearance (gtfs/network.js)');
+  const M_PER_DEG = 6371008.8 * Math.PI / 180;
+  const LAT = 43;
+  const LON = -85.7;
+  const COS = Math.cos(LAT * Math.PI / 180);
+  /** A point `north` and `east` metres from (43 N, -85.7). */
+  const at = (north, east) => ({ lat: LAT + north / M_PER_DEG, lon: LON + east / (M_PER_DEG * COS) });
+  /** A square border box of half-side `half` metres around the same centre. */
+  const boxOf = (half) => {
+    const sw = at(-half, -half);
+    const ne = at(half, half);
+    return [sw.lat, sw.lon, ne.lat, ne.lon];
+  };
+  const feedOf = (points) => ({ stops: Object.fromEntries(points.map((p, i) => [
+    `s${String(i).padStart(5, '0')}`, p])) });
+  const idsOf = (feed) => Object.keys(feed.stops).sort(cmpStr);
+  const run = (feed, border, m = VOL1_STATION_CLEARANCE_M, ids = idsOf(feed)) => stationClearance(
+    feed, ids, border, m);
+  const BOX = Object.freeze({ kind: 'bbox', bbox: boxOf(1000) });
+  const one = feedOf([at(0, 0)]);
+  const FIELDS = ['area', 'areaSqM', 'cellM', 'cells', 'clearShare', 'clearSqM', 'clearanceM',
+    'cols', 'coverM', 'openSqM', 'rows', 'stops'];
+
+  // Nothing to say.
+  eq(run(feedOf([]), BOX), null, 'no stops');
+  eq(run(one, null), null, 'a null border');
+  eq(run(one, { kind: 'bbox', bbox: [Number.NaN, BOX.bbox[1], BOX.bbox[2], BOX.bbox[3]] }), null,
+    'a NaN in the box');
+  eq(run(one, { kind: 'bbox', bbox: [BOX.bbox[2], BOX.bbox[1], BOX.bbox[0], BOX.bbox[3]] }), null,
+    'S >= N');
+  eq(run(one, { kind: 'bbox', bbox: [BOX.bbox[0], BOX.bbox[3], BOX.bbox[2], BOX.bbox[1]] }), null,
+    'W >= E (no antimeridian support)');
+  eq(run(one, BOX, 0), null, 'a clearance of 0');
+  eq(run(one, BOX, VOL1_STATION_CLEARANCE_M, []), null, 'an empty stop list (nothing to measure from)');
+  eq(run(feedOf([{ lat: Number.NaN, lon: LON }]), BOX), null, 'no stop with finite coordinates');
+
+  // Stops that are all too far from the box to reach it are a measurement: all of it is clear.
+  const far = run(feedOf([at(5000, 0)]), BOX);
+  ok(far !== null && far.stops === 0 && far.clearShare === 1 && far.clearSqM === far.areaSqM
+    && far.openSqM === far.areaSqM && far.areaSqM > 0,
+  `a lone stop 5 km away: every cell clear, share 1, no stop counted (${far
+    && `${far.stops}, ${far.clearShare}`})`);
+
+  // One stop in the middle of a 2 km square: the true clear share is 1 - pi 300^2 / 4e6.
+  const mid = run(one, BOX);
+  ok(mid !== null && JSON.stringify(Object.keys(mid).sort(cmpStr)) === JSON.stringify(FIELDS),
+    'the result has exactly the StationClearance fields (no order-dependent counter)');
+  const midTrue = 1 - Math.PI * 300 * 300 / 4e6;
+  ok(mid !== null && mid.area === 'box' && mid.clearanceM === 300 && mid.stops === 1
+    && mid.cellM >= CLEARANCE_MIN_CELL_M && Math.abs(mid.clearShare - midTrue) < 0.003,
+  `one stop at the centre of a 2 km box: the estimate is within 0.003 of ${midTrue.toFixed(4)} `
+    + `(${mid && mid.clearShare})`);
+  ok(mid !== null && mid.openSqM / mid.areaSqM >= midTrue && mid.clearSqM <= mid.openSqM,
+    'the open area is an upper bound for a box, and never under the estimate');
+  ok(mid !== null && Math.abs(mid.clearSqM / mid.areaSqM - mid.clearShare) < 1e-12
+    && mid.coverM > 0 && mid.coverM < 300 && mid.cells === mid.rows * mid.cols,
+  'share = clear / area, the cover radius is under the clearance, every box cell is in play');
+
+  // A square lattice whose gaps are small: the estimate follows the true share, where the
+  // old upper bound (whole cells near a stop) read 6.17% here and kept the row.
+  for (const [spacing, cap] of [[450, 0.02], [500, 0.06]]) {
+    // Stops at every multiple of the spacing, out past the box plus 300 m.
+    const pts = [];
+    for (let i = -5; i <= 5; i++) {
+      for (let j = -5; j <= 5; j++) pts.push(at(i * spacing, j * spacing));
+    }
+    // The true share over one lattice square, on a 1 m grid (the lattice tiles the box).
+    let hit = 0;
+    let all = 0;
+    for (let y = 0.5; y < spacing; y += 1) {
+      for (let x = 0.5; x < spacing; x += 1) {
+        all++;
+        const dx = Math.min(x, spacing - x);
+        const dy = Math.min(y, spacing - y);
+        if (dx * dx + dy * dy >= 300 * 300) hit++;
+      }
+    }
+    const truth = hit / all;
+    // Edges through lattice-square centres: two half squares and four whole ones a side,
+    // each with the same share by symmetry.
+    const g = run(feedOf(pts), { kind: 'bbox', bbox: boxOf(2.5 * spacing) });
+    ok(g !== null && g.openSqM > 0 && Math.abs(g.clearShare - truth) < 0.01 && g.clearShare < cap,
+      `a ${spacing} m lattice: the estimate is within 0.01 of the true ${(truth * 100).toFixed(2)}% `
+        + `(${g && (g.clearShare * 100).toFixed(2)}%)`);
+  }
+
+  // A 150 m lattice over the box and 300 m beyond it: no ground is 300 m from a stop.
+  const lattice = [];
+  for (let n = -1300; n <= 1400; n += 150) {
+    for (let e = -1300; e <= 1400; e += 150) lattice.push(at(n, e));
+  }
+  const full = run(feedOf(lattice), BOX);
+  ok(full !== null && full.openSqM === 0 && full.clearShare === 0 && full.clearSqM === 0,
+    `a 150 m lattice covering the box: none, exactly (${full && full.openSqM})`);
+
+  // An inferred border pads the stops' box by one hiding-zone radius (402.336 m at Small and
+  // Medium), more than 300 m: the strip along its edge is clear by construction, so even a
+  // lattice that covers its own box leaves open ground and "none" is unreachable there.
+  const inner = [];
+  for (let n = -1500; n <= 1500; n += 150) {
+    for (let e = -1500; e <= 1500; e += 150) inner.push(at(n, e));
+  }
+  const padM = S1_SIZE_PARAMS.medium.zoneRadiusM;
+  const padded = run(feedOf(inner), { kind: 'bbox', bbox: boxOf(1500 + padM) });
+  // Covered: the lattice's own square grown by 300 m, rounded corners included.
+  const stripTrue = 1 - (3000 ** 2 + 4 * 3000 * 300 + Math.PI * 300 ** 2)
+    / (2 * (1500 + padM)) ** 2;
+  ok(padM > 300 && padded !== null && padded.openSqM > 0
+    && padded.clearShare > stripTrue - 0.02 && padded.clearShare < stripTrue + 0.02,
+  `a lattice padded by one Medium zone radius: open ground, about the edge strip's `
+    + `${(stripTrue * 100).toFixed(1)}% (${padded && (padded.clearShare * 100).toFixed(1)}%)`);
+
+  // The same lattice with a pocket: every stop within 320 m of the centre taken out and a
+  // ring of 36 put back at exactly 320 m. The centre is 300 m+ from every stop, a pocket
+  // far smaller than the box, and it must still be found.
+  const ring = Array.from({ length: 36 }, (_, k) => {
+    const t = (k * 10 * Math.PI) / 180;
+    return at(320 * Math.cos(t), 320 * Math.sin(t));
+  });
+  const pocketFeed = feedOf([...lattice.filter((p) => haversineM(LAT, LON, p.lat, p.lon) > 320),
+    ...ring]);
+  const pocket = run(pocketFeed, BOX);
+  ok(pocket !== null && pocket.openSqM > 0 && pocket.clearShare < 0.01,
+    `a pocket 320 m from every stop is never read as none: open > 0, share < 0.01 (${pocket
+      && `${pocket.openSqM}, ${pocket.clearShare}`})`);
+
+  // A stop just outside the edge lowers the share; a far one is not counted.
+  const edge = run(feedOf([at(0, 1100), at(5000, 5000)]), BOX);
+  ok(edge !== null && edge.stops === 1 && edge.clearShare > 0 && edge.clearShare < 1,
+    `a stop 100 m outside the edge lowers the share, the far one is ignored (${edge && edge.clearShare})`);
+
+  // A circle border: the circle as drawn, its rim cells weighted whole.
+  const R = 1000;
+  const lift = Math.min(89, Math.abs(LAT) + R / M_PER_DEG) * Math.PI / 180;
+  const circleBox = [LAT - R / M_PER_DEG, LON - R / (M_PER_DEG * Math.cos(lift)),
+    LAT + R / M_PER_DEG, LON + R / (M_PER_DEG * Math.cos(lift))];
+  const corner = feedOf([at(950, 950)]);   // inside the circle's box, 1,343 m from its centre
+  const circle = run(corner, { kind: 'circle', circle: [LAT, LON, R], bbox: BOX.bbox });
+  const square = run(corner, { kind: 'bbox', bbox: circleBox });
+  ok(circle !== null && circle.area === 'circle'
+    && Math.abs(circle.areaSqM / (Math.PI * R * R) - 1) < 0.02,
+  `a circle border measures the circle by cell centres: area within 2% of pi r^2 (${circle
+    && circle.areaSqM})`);
+  ok(circle !== null && circle.clearSqM <= circle.openSqM,
+    'a circle: the estimate never exceeds the open area of the cells that can meet it');
+
+  // The circle is the ring the map draws (gtfs/infer.js s1CircleGeojson): a planar ellipse
+  // in degrees, 111,132 m a degree of latitude and 111,320 m x cos(centre) of longitude,
+  // which on a 100 km circle at 60 N strays a few hundred metres from a haversine circle.
+  // Its area on the sphere, integrated in 200,000 latitude strips, is what the grid must
+  // find; the haversine circle's is 5e-4 away, far outside the grid's own error.
+  const ringArea = (lat0, r) => {
+    const kLon = 111320 * Math.max(0.05, Math.cos(lat0 * Math.PI / 180));
+    const half = r / 111132;
+    const strips = 200000;
+    const step = 2 * half / strips;
+    let sum = 0;
+    for (let i = 0; i < strips; i++) {
+      const lat = lat0 - half + (i + 0.5) * step;
+      const y = (lat - lat0) * 111132;
+      sum += M_PER_DEG * M_PER_DEG * Math.cos(lat * Math.PI / 180)
+        * (2 * Math.sqrt(Math.max(0, r * r - y * y)) / kLon) * step;
+    }
+    return sum;
+  };
+  // The ring's scale lives in two files; the drawing side must still use it.
+  const inferSrc = readFileSync(new URL('../gtfs/infer.js', import.meta.url), 'utf8');
+  const ringFn = inferSrc.slice(inferSrc.indexOf('function s1CircleGeojson('),
+    inferSrc.indexOf('\n}\n', inferSrc.indexOf('function s1CircleGeojson(')));
+  ok(ringFn.includes('/ 111132.0') && ringFn.includes('111320.0 * Math.max(0.05, Math.cos(lat'),
+    'infer.js still draws the circle with the scale stationClearance measures it in');
+  const BIG_R = 100000;
+  const drawn = run(feedOf([{ lat: 60, lon: 10 }]), { kind: 'circle', circle: [60, 10, BIG_R],
+    bbox: BOX.bbox });
+  const ringSqM = ringArea(60, BIG_R);
+  const capSqM = 2 * Math.PI * 6371008.8 ** 2 * (1 - Math.cos(BIG_R / 6371008.8));
+  ok(drawn !== null && Math.abs(drawn.areaSqM / ringSqM - 1) < 1e-4
+    && Math.abs(drawn.areaSqM / capSqM - 1) > 3e-4,
+  `a 100 km circle at 60 N measures the drawn ring, not a haversine circle: area off the `
+    + `ring's by ${drawn && (drawn.areaSqM / ringSqM - 1).toExponential(1)}, off the haversine `
+    + `circle's by ${drawn && (drawn.areaSqM / capSqM - 1).toExponential(1)}`);
+  ok(circle !== null && square !== null && circle.cells / square.cells >= 0.75
+    && circle.cells / square.cells <= 0.85,
+  `the circle keeps 0.75-0.85 of its box's cells (${circle && square
+    && (circle.cells / square.cells).toFixed(4)})`);
+
+  // Deterministic: a permuted stop list, and a second call, give the same object.
+  const ids = idsOf(pocketFeed);
+  const shuffled = ids.slice();
+  const rand = seeded(7);
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  same(run(pocketFeed, BOX, VOL1_STATION_CLEARANCE_M, shuffled), pocket,
+    'a permuted stop list gives a deep-equal result');
+  same(run(pocketFeed, BOX), pocket, 'two calls give deep-equal results');
+
+  // Bounded cost: 20,000 stops in a 1-degree box stay under the cell cap.
+  const r2 = seeded(42);
+  const many = feedOf(Array.from({ length: 20000 }, () => ({
+    lat: 42.5 + r2(), lon: -86.2 + r2() })));
+  const big = run(many, { kind: 'bbox', bbox: [42.5, -86.2, 43.5, -85.2] });
+  ok(big !== null && big.cellM >= CLEARANCE_MIN_CELL_M
+    && big.rows * big.cols <= CLEARANCE_MAX_CELLS + big.rows + big.cols + 1,
+  `20,000 stops in a 1-degree box: measured within the cell cap (${big
+    && `${big.rows} x ${big.cols} at ${big.cellM} m`})`);
+  // A box so large its cells are too coarse for any to lie wholly within 300 m of a stop
+  // still gets the centre estimate; the exact test can then only say "some point may".
+  const huge = run(feedOf([{ lat: 43, lon: -85.7 }]),
+    { kind: 'bbox', bbox: [40.75, -88.7, 45.25, -82.7] });
+  ok(huge !== null && huge.stops === 1 && huge.rows * huge.cols <= CLEARANCE_MAX_CELLS
+    && huge.coverM < VOL1_STATION_CLEARANCE_M / 2 && huge.openSqM > 0
+    && huge.clearShare > 0.999 && huge.clearShare < 1,
+  `a 4.5 x 6 degree box with one stop: a coarse grid still measures the share (${huge
+    && `${huge.rows} x ${huge.cols} at ${huge.cellM} m, share ${huge.clearShare}`})`);
+  // Coarser still, cells wider than the distance allows to cover at all: coverM is 0, no
+  // cell is covered, so the open area is the whole box and "none" cannot be read.
+  const vast = run(feedOf([{ lat: 43, lon: -85.7 }]),
+    { kind: 'bbox', bbox: [37, -94, 49, -77] });
+  ok(vast !== null && vast.coverM === 0 && vast.openSqM === vast.areaSqM
+    && vast.clearShare > 0.999 && vast.rows * vast.cols <= CLEARANCE_MAX_CELLS,
+  `a 12 x 17 degree box: nothing covered, all of it open, the share still read (${vast
+    && `${vast.cellM} m cells, cover ${vast.coverM}`})`);
 }
 
 function testFlags() {
@@ -997,8 +1755,10 @@ async function main() {
   await guard('2 · the geodata gate', () => testGeodata(head));
   await guard('3a · audit shape', () => testAuditShape());
   await guard('3b · distance gates', () => testGates());
-  await guard('3c · counts and unmeasured rows', () => testSignals());
+  await guard('3c · counts and unmeasured rows', () => testSignals(head));
   await guard('3d · flags', () => testFlags());
+  await guard('3e · Hide-And-Seek-Ception', () => testClearanceAudit());
+  await guard('3f · station clearance', () => testStationClearance());
   await guard('4 · house rules', () => testRecommendations(head));
   await guard('5 · base audit', () => testBaseAudit(head));
 

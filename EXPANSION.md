@@ -33,13 +33,15 @@ invariant the whole feature rests on, the way a one-source run rests on `mergeFe
 
 **On**, the report gains:
 
-- **50 curse rows**, appended after the 24 base rows. 6 read map counts every run already fetches,
-  so there are zero new requests and no world rebuild; 4 read the map's width and border box; the
-  other 40 are notes.
+- **50 curse rows**, appended after the 24 base rows. 8 read map counts (four of them from
+  count-only layers that map files built from the current table carry; on older files Pomologist
+  and Bargain Hunter read every grocery and every shop, and Post Office and Archaeologist are listed
+  as not measured), 1 is measured from the feed's stop positions, 4 read the map's width and border
+  box; the other 37 are notes.
 - **Two house rules reworded** (`hand_limit`, `no_spending_toggle`) and **five new ones**
   (`vol1_two_seekers`, `vol1_deck_mix`, `vol1_unsettled_cards`, `vol1_percent_bonuses`,
   `vol1_time_traps`).
-- **Nine interpretation rows** in §09.
+- **Ten interpretation rows** in §09.
 
 Questions, scoring, zones and fitness are untouched. The expansion audit runs behind its own error
 guard, so a failure there costs the 50 rows and nothing else.
@@ -173,42 +175,82 @@ confines only the hider, and the base thermometer row already reads it the same 
 prints the map's reach in the gate's own unit, miles or kilometres. Interpretation
 `vol1_distance_gates` carries all of this on the page.
 
-### Tier 3 with a count: six rows that only warn
+### Tier 3 with a count: eight rows that only warn
 
 | Curse | Count read | Stands in for |
 |---|---|---|
-| Bargain Hunter | Shops | A written discount |
+| Archaeologist | Historic structures (castles, churches, monuments, memorials, ruins and similar); none on older map files | A structure whose age a source can give |
+| Bargain Hunter | Shops selling goods (service shops, vacant units and pick-up points left out); every shop on older map files | A written discount |
 | Curious Explorer | Named museums | A museum that is staying open |
 | Grass-Toucher | Green cover: parks, reserves, woodland, meadow, plus named water (the base `animal_habitat` count, reused as it is) | Ground away from named streets |
 | Planespotter | Commercial airports inside the border | An airport within the card's reach |
-| Pomologist | Groceries | A fruit to find |
+| Pomologist | Fruit sellers: supermarkets, greengrocers, farm shops, marketplaces; groceries on older map files | A fruit to find |
+| Post Office | Post offices and post counters in shops; none on older map files | A post office near the seekers that is staying open |
 | Seabird | Marked water plus coast | Water the map shows |
+
+Four of these counts (Archaeologist, Bargain Hunter, Pomologist, Post Office) come from count-only
+layers built for the pack; the other four reuse data every run already reads. "Older map files"
+means a world built before those four layers joined the build table: see "When the next world build
+lands" below.
 
 **None of them is removed on a zero**, because none of those zeros proves the card uncastable:
 
 - These costs are conditions on where the **seekers** are, and each card's reach crosses the
-  border. A museum, an airport or water just past the edge can still pay one.
+  border. A museum, an airport, a post office or water just past the edge can still pay one.
 - Museums are counted only when named, and a map app may call more places a museum.
+- Opening hours are not checked for museums or post offices.
+- Most old buildings carry no historic tag, so a building with no tag can still be dated.
 - Seabird accepts natural or man-made water, which is wider than the count.
-- Shops, groceries and green cover are stand-ins, not gates. The green-cover count is the base
-  deck's animal-habitat count, so it also takes in named water and over-counts for Grass-Toucher:
-  a map with a named lake and no green space reads above zero. A predicate of its own would have
-  needed new wiring, which this pack does not add.
+- Shops selling goods, fruit sellers, historic structures and green cover are stand-ins, not gates.
+  The green-cover count is the base deck's animal-habitat count, so it also takes in named water and
+  over-counts for Grass-Toucher: a map with a named lake and no green space reads above zero. A
+  predicate of its own would have needed a layer of its own, and none was built for it.
 
-This narrows the in-border rule for these six rows only. Base rows, Water Weight included, keep the
-stricter reading (interpretation `vol1_counts_warn_only`).
+This narrows the in-border rule for these eight rows only. Base rows, Water Weight included, keep
+the stricter reading (interpretation `vol1_counts_warn_only`; Post Office, a spending curse, links
+to `vol1_spending_curses` instead).
 
 **Absent is not zero.** A count whose layer was not read is `null` with a degrade, never `0`. The
-Seabird sum is answered only when both of its terms were measured.
+Seabird sum is answered only when both of its terms were measured. Post Office and Archaeologist on
+map files that have no layer for them are the one exception, and they are listed as not measured
+(below), never as a zero.
 
-### Tier 3 without a count: seven rows
+### Tier 3 from the feed: Hide-And-Seek-Ception
+
+The cost needs the seekers off transit and well away from every station. The row is measured from
+the feed's own stop positions, with no map data, so it decides even when the map files cannot be
+read. Every choice below is this tool's reading, and interpretation `vol1_station_clearance`
+carries it on the page.
+
+- **The distance.** The two printings are 1,000 ft and 300 m, which are not the same distance. The
+  shorter, 300 m, is used, which fails safe.
+- **What counts as a station.** Every stop this map serves in play: the stops hiding zones are drawn
+  on. Stops left out of play are not counted, which can only add open ground.
+- **The area.** The border as drawn, the box or the circle. A circle is read as the ring the map
+  draws, which on a large circle strays a few hundred metres from a true circle. On a border this
+  tool infers, the box or circle reaches one hiding-zone radius past the outermost stops, more than
+  300 m at the rulebook's radii, so the strip along its edge is far from every stop by
+  construction. That strip is inside the border, so it counts, and "none" can be read only on a
+  border the reader draws.
+- **The measure.** The border is cut into a grid and read two ways. "None" needs every cell to lie
+  wholly within 300 m of one stop, so that zero is exact. The share, which the threshold and the
+  printed figure use, counts the cells whose centre is 300 m or more from every stop: an estimate
+  with no lean either way, not a bound. A share under 0.1% prints as "almost none", never as
+  none. On a border so large that the grid's cells are too coarse to lie wholly within 300 m of a
+  stop, the share is still read from the cell centres, and "none" can no longer be read. A
+  border with no stop near it reads all of it as clear.
+- **The verdict.** Flagged when no ground qualifies or when it is under 0.05 of the border;
+  otherwise left in. That threshold is this tool's call, not a rule. It is never removed.
+- **What it does not read.** Distance, not ground: water, motorways and private land all count as
+  open, and the reading assumes the seekers stay inside the border.
+
+It still needs two or more seekers (§7), which the house rule lists.
+
+### Tier 3 without a count: four rows
 
 | Curse | Why nothing is measured |
 |---|---|
 | Anonymous Benefactor | Needs passers-by and a unit of cash; foot traffic is not mapped |
-| Archaeologist | Building ages are not in the map files |
-| Hide-And-Seek-Ception | Ground away from every station is not computed, and player count is not a map property |
-| Post Office | Post offices are not in the map files, and adding them would be a new request |
 | Queue | Nothing mapped says where people queue |
 | Quill | Handwritten lettering is not mapped |
 | Shrewd Critic | Star ratings have no OpenStreetMap equivalent |
@@ -217,6 +259,10 @@ These rows are listed with no count rather than given an invented one. Anonymous
 here, not in tier 4, for a structural reason: the no-spending switch reaches only the main curse
 table, and tier 4 renders in a separate one. Base Labyrinth is the precedent for a tier-3 row that
 is not geography.
+
+On map files built before the pack's layers, Post Office and Archaeologist are listed the same way,
+with a predicate saying the files have no such layer and a line telling the player to check their
+map app or judge their own area.
 
 ### Three that look like gates and are not
 
@@ -227,6 +273,27 @@ is not geography.
 - **Seabird** reads the same water layer as base Water Weight, which removes on a zero. Seabird
   does not, for the two reasons above: its reach crosses the border and its definition of water is
   wider than the layer.
+
+### When the next world build lands
+
+The four pack layers (`curse_fruit_source`, `curse_historic_structure`, `curse_post_office`,
+`curse_retail_shop`) are in the build table, but a world only carries them once it has been built
+from that table.
+
+- **Before it.** The published world has 39 layers and none of the four. Post Office and
+  Archaeologist are listed as not measured; Pomologist and Bargain Hunter count groceries and shops,
+  with the wording they had before the layers existed; Hide-And-Seek-Ception is already measured,
+  because it needs no map data. An on run makes no new request and logs one warning per missing
+  layer.
+- **After it.** The next `world-rebuild.yml` run (monthly, or dispatched) publishes a world with 43
+  layers. All eight count rows are counted, and an on run reads four more layers, whose cost has
+  not been measured and must be re-measured then.
+- **Throughout.** An off run is unchanged, before and after.
+
+A `world-merge.yml` run on its own before the feature shards are rebuilt is refused: the shards in
+R2 were built before these layers existed, so their manifests carry no layer-table stamp naming
+them, and merging them would publish the four layers as real zeros. Refresh admin or transit
+through the rebuild, not a standalone merge.
 
 ---
 
@@ -248,14 +315,14 @@ table drops the prefix.
 | Landline | 2 | Freewheeler's distance; then wall outlets the seekers can reach, which nothing measures | Map width and border box | Gate | Two transcriptions agree | Yes |
 | Plagued Word | 2 | Seekers at least a set distance from the hider | Map width and border box | Gate | Two transcriptions agree | Yes |
 | Anonymous Benefactor | 3 | A unit of cash and a passer-by, on both sides | None | Note. Spending | Two transcriptions agree | No |
-| Archaeologist | 3 | A structure whose age someone can source, for both sides | None | Note | Official clarification | No |
-| Bargain Hunter | 3 | A written discount found in person, for both sides | Shops | Count | Official clarification | No |
+| Archaeologist | 3 | A structure whose age someone can source, for both sides | Historic structures (none on older map files) | Count | Official clarification | No |
+| Bargain Hunter | 3 | A written discount found in person, for both sides | Shops selling goods, or every shop | Count | Official clarification | No |
 | Curious Explorer | 3 | A museum near the seekers that is staying open | Named museums | Count | Official clarification | Yes |
 | Grass-Toucher | 3 | Ground well away from any named street, for both sides | Green cover | Count | Two transcriptions agree | Yes |
-| Hide-And-Seek-Ception | 3 | Seekers well away from every station | None | Note. Two or more seekers | Official clarification | Yes |
+| Hide-And-Seek-Ception | 3 | Seekers well away from every station | The feed's stops and the border | Clearance. Two or more seekers | Official clarification | Yes |
 | Planespotter | 3 | A commercial airport within reach of the seekers | Commercial airports inside the border | Count | Two transcriptions agree | Yes |
-| Pomologist | 3 | A fruit of the same kind for the seekers to find; nothing has to be bought | Groceries | Count | Official clarification | No |
-| Post Office | 3 | An open post office near the seekers, and postage | None | Note. Spending | Official clarification | Yes |
+| Pomologist | 3 | A fruit of the same kind for the seekers to find; nothing has to be bought | Fruit sellers, or groceries | Count | Official clarification | No |
+| Post Office | 3 | An open post office near the seekers, and postage | Post offices (none on older map files) | Count. Spending | Official clarification | Yes |
 | Queue | 3 | A real line of people, for both sides | None | Note | Official clarification | No |
 | Quill | 3 | Seekers away from stations; then handwritten lettering found in the wild | None | Note | Official clarification | Yes |
 | Seabird | 3 | Water the map shows, natural or man-made, near the seekers | Marked water plus coast | Count | Official clarification | Yes |
@@ -299,7 +366,9 @@ Verdict key:
 - **Gate**: removed when the casting distance exceeds the map's reach, flagged at 0.7 of it or
   more, warned as not checked when the width or the border box is missing.
 - **Count**: a measured zero flags the row; it is never removed. An unread count leaves the row in
-  with a degrade.
+  with a degrade. On older map files Post Office and Archaeologist are left in as not measured.
+- **Clearance**: flagged when no ground, or under 0.05 of the border, lies 300 m from every stop;
+  never removed. Left in as not evaluated when the measurement is missing.
 - **Note**: always left in. The row carries the reason nothing is measured, or what to pack.
 
 ---
@@ -313,7 +382,8 @@ Verdict key:
 | Post Office | Postage |
 | Anonymous Benefactor | A unit of cash given away on each side. Not a purchase |
 
-Both stay *leave it in* and flip on §08's no-spending switch, like base Lemon Phylactery. The pack
+Neither is removed on the map (Post Office is flagged when no post office is mapped), and both flip
+on §08's no-spending switch, like base Lemon Phylactery. The pack
 flags neither, so this is this tool's call (interpretation `vol1_spending_curses`), and the switch
 is driven by a `spending` flag on the row, never by a list of ids.
 
@@ -399,9 +469,10 @@ not vouch for them.
 
 Every off-run house rule is literally unchanged.
 
-**Interpretation rows.** Nine, and no id equals a house-rule id: `vol1_sources`,
+**Interpretation rows.** Ten, and no id equals a house-rule id: `vol1_sources`,
 `vol1_tiers_are_our_call`, `vol1_distance_gates`, `vol1_counts_warn_only`, `vol1_spending_curses`,
-`vol1_two_seekers_reading`, `vol1_unsettled_costs`, `vol1_full_pool`, `vol1_trap_details`.
+`vol1_two_seekers_reading`, `vol1_station_clearance`, `vol1_unsettled_costs`, `vol1_full_pool`,
+`vol1_trap_details`.
 
 ---
 
@@ -409,11 +480,13 @@ Every off-run house rule is literally unchanged.
 
 | File | What |
 |---|---|
-| `rules/catalogue.js` | `EXPANSION_CURSES`, `EXPANSION_DISTANCE_GATES`, `VOL1_GATE_RARE_SHARE`, `EXPANSION_DECK`, `EXPANSION_INTERPRETATIONS`. Pure frozen data; base `CURSES` and `INTERPRETATIONS` untouched |
+| `rules/catalogue.js` | `EXPANSION_CURSES`, `EXPANSION_DISTANCE_GATES`, `VOL1_GATE_RARE_SHARE`, `EXPANSION_STATION_CLEARANCE`, `VOL1_STATION_CLEARANCE_M`, `VOL1_CLEAR_GROUND_RARE_SHARE`, `EXPANSION_DECK`, `EXPANSION_INTERPRETATIONS`. Pure frozen data; base `CURSES` and `INTERPRETATIONS` untouched |
 | `rules/audit.js` | `auditExpansionCurses` and its tables. `auditCurses` unchanged |
-| `osm/geodata.js` | The gated `EXPANSION_*` predicate tables: six rows merged into `geo.curseCounts` only when on |
+| `osm/geodata.js` | The gated `EXPANSION_*` predicate tables: eight rows merged into `geo.curseCounts` only when on, with their sources in `geo.curseSources`; four count-only world layers read only when on and only where the world lists them |
+| `gtfs/network.js` | `stationClearance`: the grid behind Hide-And-Seek-Ception, from the stops and the border: an exact test for none and a centre-test estimate of the share |
+| `tools/osm-world/categories.json`, `build.py` | The four count-only curse layers, and per-layer `extra_tags` so `historic` and `post_office` reach only the layer that reads them |
 | `rules/score.js` | The on-only house rules; `CURSE_NAME` over both lists; `--expansion-vol1` in `argv` |
-| `worker.js` | The separately guarded call, after the base audit; a throw degrades `expansion_audit_failed` |
+| `worker.js` | The separately guarded call, after the base audit; a throw degrades `expansion_audit_failed`. The station-clearance measurement in its own `try` before it |
 | `lib/core.js` | The `expansion_audit_failed` entry in `DEGRADE_KIND` |
 | `render/deck.js` | The on-only §08 and §09 copy, the pack filter, `renderExpansionRerun` |
 | `app.js` | The option, the re-run handoff, the run-history chips |
@@ -424,12 +497,16 @@ Every off-run house rule is literally unchanged.
 
 | Harness | Checks |
 |---|---|
-| `node tools/test-expansion.mjs` | Network-free. The catalogue invariants; the distance gate on synthetic metrics and boxes, including "no box, so warn"; a zero warns and never removes on the six count rows; a Small run does not flag Express Route; the house rules when the expansion audit failed and only the base rows are listed (`worker.js`'s guard around the audit is not itself run by a test) |
-| `node tools/osm-world/test-pipeline.mjs` | `collectGeodata` with the flag on and off: the six merged counts and the provenance row |
-| `node tools/smoke.mjs`, the `EXPANSION:` line (`--no-expansion` skips it) | Off equals the main run byte for byte; on adds exactly 50 rows after 24 unchanged ones and moves no score. Shape assertions, **not** among the 19 golden numbers |
+| `node tools/test-expansion.mjs` | Network-free. The catalogue invariants; the distance gate on synthetic metrics and boxes, including "no box, so warn"; a zero warns and never removes on the eight count rows; the grocery and shop fallbacks; the not-measured state of a world without the Vol. 1 layers; the station-clearance grid and its row; the selector-to-`where` parity with `categories.json`; a Small run does not flag Express Route; the house rules when the expansion audit failed and only the base rows are listed. It never runs `worker.js`: the expansion block there (the station clearance's flag gate and its own `try`, and the guard around the audit) is run end to end only by `tools/smoke.mjs`, and the two `catch` paths by no test |
+| `node tools/osm-world/test-pipeline.mjs` | `collectGeodata` with the flag on and off: the eight merged counts, their sources, the provenance row, the requests each Vol. 1 layer costs, and a manifest without the Vol. 1 layers, with its grocery and shop fallbacks |
+| `node tools/smoke.mjs`, the `EXPANSION:` line (`--no-expansion` skips it) | Off equals the main run byte for byte and logs nothing of the pack; on adds exactly 50 rows after 24 unchanged ones and moves no score; the clearance row decides on the reference feed, and `worker.js` logs its measurement exactly once. Shape assertions, **not** among the 19 golden numbers |
 
-With no OpenStreetMap layer, 6 of the 50 expansion curses lose their count. The four gates still
-decide, from the map's width and the border box.
+With no OpenStreetMap layer, the eight count rows keep with no count and degrade
+`osm_unavailable`. A run that cannot read the map files cannot tell which world it would have
+read, so all eight print their own selectors; but against a world merged before the Vol. 1
+layers, the published one until the next rebuild, only six of them had a count to lose, since
+Post Office and Archaeologist are listed as not measured there anyway. The four gates and
+Hide-And-Seek-Ception still decide, from the map's width, the border and the feed.
 
 ---
 

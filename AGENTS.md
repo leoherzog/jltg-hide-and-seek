@@ -228,15 +228,21 @@ switch: the S2 phase in `worker.js` is unconditional, and `geo.available === fal
 files could not be read, never that someone chose to skip them. An unavailable layer drops 37 of
 the 80 questions, 16 of the 24 base-deck curses and the whole of the `E` and `A` axes (30 of the
 100 points, removed from the denominator rather than scored zero), which is too much of the report
-to offer as a preference. With Expansion Pack Vol. 1 on it also takes the count behind 6 of the
-pack's 50 curses, so 22 of 74. A harness that must run offline points `worldBaseUrl` at an unresolvable host; see
+to offer as a preference. With Expansion Pack Vol. 1 on it also takes the count behind the pack's
+eight count curses, so 24 of 74 (six, so 22, against a world merged before the Vol. 1 layers, where
+Post Office and Archaeologist have no count to lose). A harness that must run offline points
+`worldBaseUrl` at an unresolvable host; see
 `tools/smoke.mjs`.
 
 OpenStreetMap features come from prebuilt **FlatGeobuf** files in Cloudflare R2
-(`https://map.jltg.herzog.tech/world`, 39 layers), read with HTTP Range requests against the packed
-Hilbert R-tree in each file's header. There is **no Overpass call and no Nominatim call at
-runtime**. The measured budget on the reference border is ~18 s, ~303 range requests, ~14.7 MB
-against the live world. Never adjust that figure by arithmetic; re-measure it.
+(`https://map.jltg.herzog.tech/world`: 39 layers in the world published before Expansion Pack
+Vol. 1's four count-only curse layers joined the build table, 43 in a world built from the current
+table), read with HTTP Range requests against the packed Hilbert R-tree in each file's header. There
+is **no Overpass call and no Nominatim call at runtime**. The measured budget on the reference
+border, with Expansion Pack Vol. 1 off, is ~18 s, ~303 range requests, ~14.7 MB against the live
+world. Never adjust that figure by arithmetic; re-measure it. With the pack on, a world that lists
+its four curse layers adds a reader header and an R-tree walk per layer; that cost has not been
+measured, so re-measure it after the next world build rather than add to this figure.
 
 The requests run **concurrently**, in two places that must be read together: `osm/geodata.js`
 fetches its categories in parallel lanes, and every range request in the module (those, the R-tree
@@ -270,6 +276,9 @@ Things in there that look wrong but aren't:
 - **Administrative divisions come from Overture, not OSM** (`admin_source: overture` in the
   manifest). Map features are © OpenStreetMap contributors, ODbL; admin divisions are Overture.
   Both credits are rendered on the page — keep them.
+- **`historic` and `post_office` are not in `include_tags`, on purpose.** Each reaches osmium only
+  for the one count-only layer that reads it (`extra_tags` in categories.json); a global key would
+  change the bytes of layers that never read it. `_extra_tags_comment` is the full statement.
 - **Degradation is a first-class path, not an error path**, with two distinct states that must
   never be conflated: the whole layer failing (empty geodata, scores dropped from the denominator,
   banner on the page) versus the "within 10 ft of a routable path" join, which is not evaluated at
@@ -297,7 +306,7 @@ the full statement; `rail_line` (track, an ordinary category for the questions) 
 ## Expansion pack
 
 `expansionVol1` (default `false`) adds the *Hide and Seek* Expansion Pack Vol. 1 to the hider-deck
-audit: 50 more curse rows, two reworded house rules, five new ones and nine interpretation rows.
+audit: 50 more curse rows, two reworded house rules, five new ones and ten interpretation rows.
 It adds no question and changes none, and it never reaches a score. `EXPANSION.md` is the reference
 for what the pack is, where each fact comes from and why each curse is tiered as it is;
 `CONTRACT.md` has the shapes.
@@ -322,19 +331,34 @@ Things about it that are load-bearing and non-obvious:
   `EXPANSION_DISTANCE_GATES`, the `EXPANSION_CURSE_*` tables) and one sibling function,
   `auditExpansionCurses`. Base audit rows gain **no** field: `pack`, `spending`, `unmeasured` and
   `unsettled` exist only on expansion rows, and `#curses-data` emits them only where present.
-- **Zero new requests.** The six map-count predicates read categories and curse layers every run
-  already fetches. No `GEO_CATEGORIES` entry, no world layer, no world rebuild, so the measured OSM
-  budget is the same with the pack on. A curse whose need is real but unmapped (post offices,
-  building ages, queues, handwriting, star ratings, passers-by) gets a tier-3 row with a null
-  predicate and an honest note, **never an invented count**.
+- **No new request with the pack off, and none until the world lists the pack's layers.** Four of
+  the eight Vol. 1 map counts (Curious Explorer, Grass-Toucher, Planespotter, Seabird) read
+  categories and curse layers every run already fetches. The other four read count-only layers
+  built for the pack (`curse_fruit_source`, `curse_historic_structure`, `curse_post_office`,
+  `curse_retail_shop`; `EXPANSION_CURSE_WORLD_LAYERS`), only with the flag on, one `try` per layer
+  after the base curse loop. A world merged before they joined the build table, the live world
+  until the next rebuild, does not list them and costs no request: Pomologist and Bargain Hunter
+  then fall back to the grocery and shop counts with the wording they had, Post Office and
+  Archaeologist are listed as not measured (`geo.curseSources` says which source answered), and
+  each ON run logs one warn line per missing layer. Once a world lists them an ON run adds a reader
+  header and an R-tree walk per layer, not yet measured. Hide-And-Seek-Ception is measured from the feed with no
+  map data. Needs that stay unmapped (queues, handwriting, star ratings, passers-by and cash) keep
+  a null predicate and an honest note, **never an invented count**.
 - **No expansion curse is tier 1, and none is removed on an OSM zero.** The pack publishes no
   removal line, so every verdict is an interpretation and is labelled as one. The only removals are
   four distance-gated casting costs, decided in the audit from `metrics.diameterM`, the zone radius
   and `geo.bbox`, failing safe four ways: the shorter twin, the longer reach, a strict comparison,
-  and no removal without a border box. The six count rows warn on a zero and stop there.
+  and no removal without a border box. The eight count rows warn on a zero, Hide-And-Seek-Ception
+  warns when little or no ground lies 300 m or more from every stop, and all of them stop there.
 - **The expansion audit has its own `try`/`catch` in `worker.js`**, after the base audit and
   skipped when that produced no rows. A throw there emits `expansion_audit_failed` and leaves the base rows,
   the fitness score and the zone ranking exactly as an OFF run has them.
+- **Hide-And-Seek-Ception is measured from the feed, inside the expansion guard.** `worker.js`
+  calls `stationClearance` (`gtfs/network.js`) only on an ON run, in its own `try` before the
+  expansion audit, over the in-play served stops and the border as drawn. "None" needs every grid
+  cell to lie wholly near one stop, so that zero is exact; the share the row prints and tests is
+  a centre-test estimate, not a bound. A throw costs that one row its
+  measurement (`not_evaluated`), never a degradation and never another row.
 - **Renderers gate on the rows, not only the flag.** The flag can be on while the rules stage has
   not landed or the expansion audit failed, so every §08 string that counts pack rows keeps its OFF
   form until `report.curses` actually holds a `pack === 'vol1'` row. `renderCurses`'s own output is
@@ -398,10 +422,15 @@ forward as a record of what was checked.
   cheapest way to prove a change did not move an algorithm.
 - `node tools/test-expansion.mjs`: the Expansion Pack Vol. 1 catalogue and audit, network-free —
   the catalogue invariants, the distance gate on synthetic metrics and boxes (including "no box
-  warns, never removes"), a zero warning without removing on the six count rows, a Small run not
+  warns, never removes"), a zero warning without removing on the eight count rows, the grocery
+  and shop fallbacks and the not-measured state of a world without the Vol. 1 layers, the
+  station-clearance grid, the selector-to-`where` parity with categories.json, a Small run not
   flagging Express Route, and the house rules when the expansion audit failed and only the base
-  rows are listed. (`worker.js`'s own guard around the expansion audit is not run by any test.)
-  Shape assertions only, never golden numbers.
+  rows are listed. It never imports `worker.js`: the expansion block there (the station
+  clearance's flag gate and its own `try`, and the guard around the expansion audit) is run end
+  to end only by `tools/smoke.mjs`, which asserts that OFF logs nothing of the pack and ON logs
+  the clearance once; neither `catch` path is run by any test. Shape assertions only, never
+  golden numbers.
 - `node tools/mdb-snapshot.mjs --check`: every invariant of the committed feed catalogue — sorted
   unique ids (code-point; they are strings like `mdb-400` or `tld-5873`, not integers),
   four-finite-number boxes inside the sane ranges, the regional flag agreeing with the 250 km cut,
@@ -416,8 +445,8 @@ forward as a record of what was checked.
   Rapids must not be in Canada), `test-update.py` covers `build.py`/`merge.py` internals,
   `make-fixture.py` / `make-test-world.py` write the fixtures the first two read, and
   `fgb-equal.sh` decides whether two FlatGeobufs are equivalent.
-- Measured OSM budget on the reference border (live world, `rail_line` included): ~18 s, ~303
-  range requests, ~14.7 MB, at a peak of ~20 requests in flight. Requests and bytes repeat exactly
+- Measured OSM budget on the reference border (live world, `rail_line` included, Expansion Pack
+  Vol. 1 off): ~18 s, ~303 range requests, ~14.7 MB, at a peak of ~20 requests in flight. Requests and bytes repeat exactly
   across runs; the seconds are the network's and vary about a fifth either way. Do not adjust by
   arithmetic.
 - Parallel-range equivalence: the report payload hashes identically with and without concurrent

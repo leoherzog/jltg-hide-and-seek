@@ -6,7 +6,8 @@
 #
 # Shape (sized against the 2026-08-22 measured shard totals):
 #
-#   plan ──► merge-layer (one job per layer, 36 jobs, pooled-bytes-descending so
+#   plan ──► merge-layer (one job per categories.json layer, 40 jobs (36 before the
+#        │    Expansion Pack Vol. 1 curse layers), pooled-bytes-descending so
 #        │    green's ~1.7 h merge starts in the first wave)
 #        └─► merge-density-band (N = ceil(cells / 30M), computed at runtime by
 #             ci/merge-plan.py from the fine manifests; 4 bands today) ──► assemble-density
@@ -43,6 +44,12 @@
 # equals shards.json's id set, both directions. A missing manifest is a shard job
 # that never ran; an extra one is a stale shard whose cells were reassigned, and
 # merging it double-counts density. `skip_cover_check` is the explicit escape hatch.
+# Table exactness: the plan job also refuses a feature shard whose table lacks a
+# planned layer, i.e. a shard built before that layer joined categories.json; such a
+# merge would publish the layer as features: 0, which the client reads as a real
+# zero. The table is the manifest's `table_layers` stamp, or a32256f's 36 layers for
+# a manifest with no stamp, so an only_layers canary of an older layer still runs.
+# skip_cover_check downgrades it to a warning too.
 #
 # Canary switches `only_layers`, `skip_density`, `skip_finalize` let a restricted
 # merge exercise the upload paths in minutes. A full merge passes none of them.

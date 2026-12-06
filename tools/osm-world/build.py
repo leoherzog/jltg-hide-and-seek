@@ -34,8 +34,9 @@ WHAT IT COSTS
   * Peak disk is roughly 180 GB including the planet. Peak RAM is osmium's
     node-location cache; `--index-type sparse_file_array` keeps it on disk.
 
-Every stage is skipped when its output already exists, so an interrupted build resumes.
-Pass `--force` to rebuild anyway.
+Every stage is skipped when its output already exists, so an interrupted build resumes;
+stages 1 and 4 skip only when a work-dir sidecar says the output was built from the same
+filter union / clip region. Pass `--force` to rebuild anyway.
 
 USAGE
 -----
@@ -183,6 +184,12 @@ class Layer:
     bbox-diagonal linestrings with no properties, so every R-tree node and search
     result is bit-identical at a fraction of the bytes (DESIGN.md §Phase 1 R1). See
     `diagonalize_layer`, which also dedups on `(osm_type, osm_id)`.
+
+    `extra_tags` are tag columns this layer's osmium export writes on top of
+    `Table.include_tags`, for this layer only (`layer_include_tags`); count_only
+    layers only, so the key can never ship. A key added to the GLOBAL list would
+    reach every other layer's export too and could change its bytes; see
+    `_extra_tags_comment` in categories.json and `export_config`.
     """
 
     key: str
@@ -192,6 +199,7 @@ class Layer:
     geometry: str = "point,linestring,polygon"
     dedup: bool = False
     count_only: bool = False
+    extra_tags: tuple[str, ...] = ()
 
 
 @dataclass
@@ -218,18 +226,72 @@ class Table:
 
 
 def load_table(path: Path) -> Table:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    """
+    Parse categories.json into a `Table`, refusing what would build wrong silently.
 
-    def layer(entry: dict) -> Layer:
+    Beyond the geometry rules, two refusals guard the export schema:
+
+      * `extra_tags` (a curse layer's own tag columns, see `layer_include_tags`) must
+        be a list of distinct non-empty strings, on a `count_only` feature layer only,
+        none of them already in `include_tags` or `runtime_columns`. A density entry
+        may not carry it at all: stage 4 never runs `osmium export`.
+      * every column a feature layer's `where` reads must be one some export writes:
+        the `(osm_type, osm_id)` identity, `include_tags`, or that layer's own
+        `extra_tags`. Otherwise `rewrite_where` would fold the column to NULL in every
+        shard and the layer would come out short or empty with no error anywhere.
+    """
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    include_tags = tuple(raw["include_tags"])
+    runtime_columns = tuple(raw["runtime_columns"])
+
+    def layer(entry: dict, is_density: bool = False) -> Layer:
+        key = entry["key"]
+        extra = entry.get("extra_tags", [])
+        if is_density and "extra_tags" in entry:
+            raise SystemExit(
+                f"layer {key}: extra_tags on a density layer — stage 4 counts raw "
+                "tags with pyosmium and never runs osmium export, so there is no "
+                "export for the key to reach")
+        if (not isinstance(extra, list)
+                or not all(isinstance(tag, str) and tag for tag in extra)
+                or len(set(extra)) != len(extra)):
+            raise SystemExit(
+                f"layer {key}: extra_tags must be a list of distinct non-empty "
+                f"strings, not {extra!r}")
         built = Layer(
-            key=entry["key"],
+            key=key,
             filter=tuple(entry["filter"]),
             where=entry["where"],
             post=entry.get("post"),
             geometry=entry.get("geometry", "point,linestring,polygon"),
             dedup=bool(entry.get("dedup", False)),
             count_only=bool(entry.get("count_only", False)),
+            extra_tags=tuple(extra),
         )
+        if built.extra_tags and not built.count_only:
+            raise SystemExit(
+                f"layer {key}: extra_tags is for count_only layers: their properties "
+                "are dropped, so the key can never ship")
+        for tag in built.extra_tags:
+            if tag in include_tags:
+                raise SystemExit(
+                    f"layer {key}: extra_tags key {tag!r} is in include_tags, "
+                    "already exported for every layer")
+            if tag in runtime_columns:
+                raise SystemExit(
+                    f"layer {key}: extra_tags key {tag!r} is in runtime_columns; "
+                    "a scoped key must be one no layer ships")
+        if not is_density:
+            # The where-column guard, compared lowercase as `rewrite_where` does.
+            written = {column.lower() for column in
+                       ("osm_type", "osm_id", *include_tags, *built.extra_tags)}
+            unwritten = sorted({column for column in
+                                _atom_columns(_where_tokens(built.where))
+                                if column.lower() not in written})
+            if unwritten:
+                raise SystemExit(
+                    f"layer {key}: `where` reads {unwritten}, which no export "
+                    "writes; add it to the layer's own extra_tags")
         kinds = set(built.geometry.split(","))
         if not kinds or not kinds <= GEOMETRY_TYPES:
             raise SystemExit(
@@ -253,10 +315,10 @@ def load_table(path: Path) -> Table:
     return Table(
         categories=[layer(e) for e in raw["categories"]],
         curse_layers=[layer(e) for e in raw["curse_layers"]],
-        density_layers=[layer(e) for e in density["layers"]],
+        density_layers=[layer(e, is_density=True) for e in density["layers"]],
         cell_deg=float(density["cell_deg"]),
-        include_tags=tuple(raw["include_tags"]),
-        runtime_columns=tuple(raw["runtime_columns"]),
+        include_tags=include_tags,
+        runtime_columns=runtime_columns,
     )
 
 
@@ -645,13 +707,34 @@ def stage_filter(planet: Path, work: Path, table: Table, force: bool) -> Path:
     Density layers are NOT in this union: buildings and highways are the bulk of the
     planet and would make the intermediate as large as the input. Stage 4 has its
     own pass.
+
+    The skip-if-exists cache is keyed on the filter union, as stage 4's is on its
+    clip region: the sha256 of the sorted expressions (newline-joined, plus a final
+    newline) is recorded in `interesting.filter-state` once the intermediate is cut,
+    and an existing intermediate is reused only when that state matches. Without it a
+    resumed local build (same --work, no --force) after a layer joined the table would
+    reuse an intermediate cut before its expressions, and that layer would come out
+    short with no error. The sidecar is a work-dir file, never shipped; CI clears its
+    work dir and passes --force, so never reuses one. The per-layer GeoJSONSeq caches
+    in `export_layer` stay keyed by layer key alone: changing an EXISTING layer's
+    filter in a reused work dir still needs --force.
     """
     out = work / "interesting.osm.pbf"
-    if out.exists() and not force:
-        log(f"stage 1: {out.name} exists, skipping")
-        return out
-
     expressions = sorted({expr for layer in table.feature_layers for expr in layer.filter})
+    state = hashlib.sha256(("\n".join(expressions) + "\n").encode("utf-8")).hexdigest()
+    sidecar = work / "interesting.filter-state"
+    if out.exists() and not force:
+        recorded = (sidecar.read_text(encoding="utf-8").strip()
+                    if sidecar.exists() else None)
+        if recorded == state:
+            log(f"stage 1: {out.name} exists, skipping")
+            return out
+        log(f"stage 1: {out.name} exists but was cut with a different filter union "
+            f"(recorded {recorded!r}, current {state!r}) — rebuilding")
+    # Invalidate the sidecar BEFORE osmium runs: a crash mid-run must not leave a
+    # sidecar that validates a torn intermediate. Absent sidecar = never skip.
+    sidecar.unlink(missing_ok=True)
+
     log(f"stage 1: one planet pass, {len(expressions)} filter expressions")
     # No `--index-type`: tags-filter takes only -e/-i/-R/-t and needs no node-location
     # index (it matches on tags and pulls references by id).
@@ -660,6 +743,9 @@ def stage_filter(planet: Path, work: Path, table: Table, force: bool) -> Path:
         *expressions,
         "--overwrite", "-o", str(out),
     ])
+    # Record which union this intermediate was cut with, so the cache above can tell
+    # a reusable intermediate from a stale one.
+    sidecar.write_text(state + "\n", encoding="utf-8")
     return out
 
 
@@ -668,7 +754,18 @@ def stage_filter(planet: Path, work: Path, table: Table, force: bool) -> Path:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def export_config(work: Path, table: Table) -> Path:
+def layer_include_tags(table: Table, layer: Layer | None) -> list[str]:
+    """
+    The tag columns one layer's `osmium export` writes: the global `include_tags`,
+    then that layer's own `extra_tags` appended (none for every layer but the two
+    count-only curse layers that need a key no other layer reads). `layer=None` is
+    the global list alone. See `export_config` for why a key is scoped, not global.
+    """
+    extra = layer.extra_tags if layer is not None else ()
+    return list(table.include_tags) + list(extra)
+
+
+def export_config(work: Path, table: Table, layer: Layer | None = None) -> Path:
     """
     The `osmium export -c` config. Written as a file because the flags do not exist.
 
@@ -685,10 +782,27 @@ def export_config(work: Path, table: Table) -> Path:
 
     Pinning `include_tags` gives the stream a stable schema, so ogr2ogr can write a
     FlatGeobuf without buffering the layer to discover fields.
+
+    `include_tags` is `layer_include_tags(table, layer)`: the global list plus the
+    layer's own `extra_tags`. For every layer without `extra_tags` (and for
+    `layer=None`) the file is byte-identical to the config before `extra_tags`
+    existed, at the same path. A key is scoped to one layer rather than added to the
+    global list because osmium decides a feature is untagged AFTER include_tags
+    filtering (it commits a feature only when a tag passing the filter was seen, or
+    with keep_untagged): a global key makes every object whose ONLY listed tag is
+    that key a record in each layer whose tags-filter cut references it, such as a
+    historic boundary stone that is a vertex of a park outline. `where` drops those
+    records, but GDAL's GeoJSONSeq driver types the columns from the whole stream
+    before the filter, so one node id above 2^31 - 1 widens `osm_id` to Integer64 in
+    a layer whose own features are all small-id ways, and that layer's FlatGeobuf
+    bytes change although it never reads the key. `load_table` therefore allows
+    `extra_tags` on count_only layers only (their properties are dropped, so the key
+    never ships). The path is rewritten per export; `main` builds layers strictly
+    one after another, so the shared path cannot race.
     """
     config = {
         "attributes": {"type": "osm_type", "id": "osm_id"},
-        "include_tags": list(table.include_tags),
+        "include_tags": layer_include_tags(table, layer),
         "format_options": {"print_record_separator": False},
     }
     path = work / "export-config.json"
@@ -720,7 +834,8 @@ def export_layer(source: Path, layer: Layer, work: Path, table: Table, force: bo
     run([
         "osmium", "export", str(cut),
         "--index-type", OSMIUM_INDEX,
-        "--config", str(export_config(work, table)),
+        # Per layer: the global include_tags plus this layer's own extra_tags.
+        "--config", str(export_config(work, table, layer)),
         # PER LAYER: the double-emit fix (DESIGN.md §Phase 0). Asking every layer for
         # all three types wrote every closed way twice, inflating counts up to 2× and
         # planting a second POI. Area layers ask for `point,polygon`; the mixed layers
@@ -1587,11 +1702,19 @@ def stage_manifest(out_dir: Path, table: Table, planet_ts: str | None,
     the planet. `partial: true` marks a manifest whose layer table was truncated by
     SELECTION (`--only` / `--skip-density`), as opposed to a full build whose empty
     layers are legitimately absent; a shard build must never pass for a whole world.
+
+    `table_layers` stamps the sorted feature-layer keys of the WHOLE table this run
+    loaded, whatever `--only` selected (`partial` records the selection). It tells
+    ci/merge-plan.py which layer table built a shard: a shard built before a layer
+    joined categories.json simply omits that layer, which a merge would otherwise
+    publish as `features: 0`, a real zero to the client. merge.py never copies it
+    into the world manifest, and the client never reads it.
     """
     manifest = {
         "version": 1,
         "cell_deg": table.cell_deg,
         "planet_timestamp": planet_ts,
+        "table_layers": sorted(layer.key for layer in table.feature_layers),
         "layers": {},
     }
     if partial:

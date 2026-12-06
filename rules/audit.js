@@ -27,6 +27,7 @@ import { GEO_CATEGORIES, LOW_STREETVIEW_COUNTRIES } from '../osm/geodata.js';
 import {
   QUESTIONS, CURSES, THERMO_DEGENERATE_SHARE, catalogueFor,
   EXPANSION_CURSES, EXPANSION_DECK, EXPANSION_DISTANCE_GATES, VOL1_GATE_RARE_SHARE,
+  VOL1_STATION_CLEARANCE_M, VOL1_CLEAR_GROUND_RARE_SHARE,
 } from './catalogue.js';
 
 const RAD = Math.PI / 180.0;
@@ -2103,7 +2104,24 @@ const S3_CURSE_PREDICATE_WORDS = Object.freeze({
     + 'mile and kilometre printings) against the farthest apart the two sides can be on this '
     + "map: the stations' diameter plus a hiding-zone radius at each end, or the border's "
     + 'diagonal plus one hiding-zone radius if longer',
+  fruit_source: 'OSM: shop=supermarket|greengrocer|farm and amenity=marketplace; convenience '
+    + 'stores and shop=grocery left out (BBOX)',
+  historic_structure: 'OSM: historic=* values that name a building or structure, standing or '
+    + 'ruined, or a fixed marker or monument (castles, churches, houses, ruins, memorials, wayside '
+    + 'crosses, boundary stones, historic=yes and more); archaeological sites, earthworks, routes '
+    + 'and movable objects left out (BBOX)',
   museum: 'OSM: tourism=museum, named ones only (BBOX)',
+  post_office: 'OSM: amenity=post_office, and any object tagged '
+    + 'post_office=bureau|post_annex|post_partner (counters in shops and offices); post boxes '
+    + 'and sorting depots are not counted, and opening hours are not checked (BBOX)',
+  retail_shop: 'OSM: shop=* except service shops (hairdressers, beauty and massage salons, '
+    + 'tattooists, repairers, laundries, tailors, locksmiths, rentals, agents, ticket sellers, '
+    + 'betting and lottery shops and more), vacant units and online pick-up points (BBOX)',
+  station_clearance: 'GTFS: the share of the border (the box, or the circle when it is one) that '
+    + `lies at least ${num(VOL1_STATION_CLEARANCE_M)} m from every stop this map serves in play, `
+    + `${num(VOL1_STATION_CLEARANCE_M)} m being the shorter of the card's two printings; on a `
+    + 'grid, none only when every cell lies wholly near one stop, so that zero is exact, and the '
+    + "share from each cell's centre, an estimate",
   water_or_coast: 'OSM: natural=water, landuse=reservoir|basin and waterway=river|canal, pools '
     + 'excluded, named or not, plus natural=coastline and derived great-lake shore (BBOX)',
 });
@@ -2306,15 +2324,19 @@ export function auditCurses(size, geo, gtfsFacts, countryCode, metrics = null) {
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // Called by worker.js only on a run with `opts.expansionVol1`; `auditCurses` above
-// never reads anything in this block. Four kinds of row:
+// never reads anything in this block. Five kinds of row:
 //
 //   GATE        a casting distance against the map's reach. The only path to `remove`.
-//   SIGNAL      an OSM count already in `geo.curseCounts`. A zero warns, never removes.
+//   COUNT       an OSM count in `geo.curseCounts`, its source in `geo.curseSources`. A zero
+//               warns, never removes; a layer the map files lack is listed as not measured.
+//   CLEARANCE   Hide-And-Seek-Ception: the share of the border far from every stop, measured
+//               by worker.js from the feed (`gtfs/network.js` stationClearance). Warns, never
+//               removes.
 //   UNMEASURED  a real need nothing fetched can measure. No count, always kept.
 //   STATIC      not map-contingent.
 
 /** Predicates decided without OSM: exempt from the osm_not_queried / osm_unavailable fallback. */
-const S3_EXPANSION_NON_OSM_PREDICATES = Object.freeze(['distance_gate']);
+const S3_EXPANSION_NON_OSM_PREDICATES = Object.freeze(['distance_gate', 'station_clearance']);
 
 /** `size.name` → index into an EXPANSION_DISTANCE_GATES triple. */
 const S3_SIZE_INDEX = Object.freeze({ small: 0, medium: 1, large: 2 });
@@ -2322,19 +2344,21 @@ const S3_SIZE_INDEX = Object.freeze({ small: 0, medium: 1, large: 2 });
 // Tier-3 rows with no data: the `predicate` string printed in the deciding-test appendix.
 const S3_EXPANSION_UNMEASURED = Object.freeze({
   anonymous_benefactor: 'Not measured: needs passers-by and a unit of cash',
-  archaeologist: 'Not measured: building ages are not in the map files',
-  hide_and_seek_ception: 'Not measured: ground away from every station, and the number of seekers',
-  post_office: 'Not measured: post offices are not in the map files',
   queue: 'Not measured: nothing mapped says where people queue',
   quill: 'Not measured: handwritten lettering is not mapped',
   shrewd_critic: 'Not measured: star ratings are not in OpenStreetMap',
 });
 
-// Zero-count wording for the six count rows: [lead, sentence appended to removalRule, fact text].
+// Zero-count wording for the eight count rows, when the count came from the row's own
+// predicate (or from no known source): [lead, sentence appended to removalRule, fact text].
 const S3_EXPANSION_ZERO = Object.freeze({
-  bargain_hunter: Object.freeze(['no shops mapped here',
-    'No shop of any kind is mapped inside the border. It is still never auto-removed.',
-    'none mapped']),
+  archaeologist: Object.freeze(['no historic structure mapped here',
+    'OpenStreetMap marks no historic building, monument, memorial, ruin or wayside cross inside '
+    + 'the border. An older building with no historic tag can still be dated, so check before you '
+    + 'shuffle.', 'none mapped']),
+  bargain_hunter: Object.freeze(['no shop selling goods mapped here',
+    'No shop selling goods is mapped inside the border; salons, repairers, laundries and other '
+    + 'services are not counted. It is still never auto-removed.', 'none mapped']),
   curious_explorer: Object.freeze(['no named museum mapped here',
     'OpenStreetMap has no named museum inside the border. Check your own map app before you '
     + 'shuffle.', 'none mapped']),
@@ -2344,18 +2368,51 @@ const S3_EXPANSION_ZERO = Object.freeze({
   planespotter: Object.freeze(['check for an airport just outside the map',
     'No commercial airport is mapped inside the border. Look for one near it on your map app '
     + 'before you shuffle.', 'none inside the border']),
-  pomologist: Object.freeze(['no grocery mapped here',
-    'No grocery is mapped inside the border, so fruit would have to come from somewhere this '
-    + 'count does not see.', 'none mapped']),
+  pomologist: Object.freeze(['no fruit seller mapped here',
+    'No supermarket, greengrocer, farm shop or market is mapped inside the border, so fruit would '
+    + 'have to come from somewhere this count does not see.', 'none mapped']),
+  post_office: Object.freeze(['check for a post office just outside the map',
+    'No post office is mapped inside the border. One just past it still pays the cost, so look on '
+    + 'your map app before you shuffle.', 'none inside the border']),
   seabird: Object.freeze(['no lake, river or coast mapped here',
     'No lake, reservoir, river, canal or coastline is mapped inside the border.',
     'no water mapped']),
 });
 
+// Zero-count wording when `geo.curseSources` says the count came from the base predicate
+// standing in for a Vol. 1 layer the map files lack: [fallback predicate key, lead, sentence,
+// fact text]. The wording such a row had before the Vol. 1 layers existed.
+const S3_EXPANSION_ZERO_FALLBACK = Object.freeze({
+  bargain_hunter: Object.freeze(['shop', 'no shops mapped here',
+    'No shop of any kind is mapped inside the border. It is still never auto-removed.',
+    'none mapped']),
+  pomologist: Object.freeze(['grocery', 'no grocery mapped here',
+    'No grocery is mapped inside the border, so fruit would have to come from somewhere this '
+    + 'count does not see.', 'none mapped']),
+});
+
+// The removal rule a row answered by its fallback prints in place of the catalogue's,
+// where the catalogue's names the row's own layer: the words the row had before the
+// Vol. 1 layers existed, so a fallback row reads as it did then, word for word.
+const S3_EXPANSION_FALLBACK_RULE = Object.freeze({
+  pomologist: 'The seekers have to find the same kind of fruit. Grocery stores are the signal, '
+    + 'and nothing has to be bought.',
+});
+
+// Count rows with no stand-in, when `geo.curseSources` says their own world layer is absent
+// from these map files (a world merged before the Vol. 1 layers): [predicate printed instead
+// of the row's words, advice sentence appended to removalRule]. Kept and not measured.
+const S3_EXPANSION_LAYER_ABSENT = Object.freeze({
+  archaeologist: Object.freeze(['Not measured: these map files have no historic-structure layer',
+    'These map files carry no historic-structure layer, so judge your own area.']),
+  post_office: Object.freeze(['Not measured: these map files have no post-office layer',
+    'These map files carry no post-office layer, so check your map app.']),
+});
+
 // Expansion curses whose judgement is an EXPANSION_INTERPRETATIONS row.
 const S3_EXPANSION_CURSE_INTERP = Object.freeze({
   anonymous_benefactor: 'vol1_spending_curses',
-  archaeologist: 'vol1_tiers_are_our_call',
+  archaeologist: 'vol1_counts_warn_only',
   bargain_hunter: 'vol1_counts_warn_only',
   blind_wanderer: 'vol1_distance_gates',
   curious_explorer: 'vol1_counts_warn_only',
@@ -2363,7 +2420,7 @@ const S3_EXPANSION_CURSE_INTERP = Object.freeze({
   five_minute_king: 'vol1_unsettled_costs',
   freewheeler: 'vol1_distance_gates',
   grass_toucher: 'vol1_counts_warn_only',
-  hide_and_seek_ception: 'vol1_two_seekers_reading',
+  hide_and_seek_ception: 'vol1_station_clearance',
   landline: 'vol1_distance_gates',
   mind_meld: 'vol1_two_seekers_reading',
   passenger_princess: 'vol1_two_seekers_reading',
@@ -2389,8 +2446,14 @@ for (const c of EXPANSION_CURSES) {
     throw new Error(`Vol. 1 curse ${c.id}: predicate ${pk} has no printed words`);
   }
   const interp = S3_EXPANSION_CURSE_INTERP[c.id];
+  // A two-seeker row links the two-seeker reading unless a reading of its own decides it
+  // (Hide-And-Seek-Ception: the station clearance flags the row, and the two-seeker
+  // reading still lists it in its affects).
   if ((interp === 'vol1_unsettled_costs') !== EXPANSION_DECK.unsettledCurseIds.includes(c.id)
-    || (interp === 'vol1_two_seekers_reading') !== (c.minSeekers === 2)
+    || (interp === 'vol1_two_seekers_reading' && c.minSeekers !== 2)
+    || (c.minSeekers === 2 && interp !== 'vol1_two_seekers_reading'
+      && interp !== 'vol1_station_clearance')
+    || (interp === 'vol1_station_clearance') !== (pk === 'station_clearance')
     || (interp === 'vol1_distance_gates') !== (pk === 'distance_gate')) {
     throw new Error(`Vol. 1 curse ${c.id}: interpretation link and catalogue flags disagree`);
   }
@@ -2406,8 +2469,35 @@ for (const c of EXPANSION_CURSES) {
   if ((pk === 'distance_gate') !== s3Has(EXPANSION_DISTANCE_GATES, c.id)) {
     throw new Error(`Vol. 1 curse ${c.id}: distance gate and predicate disagree`);
   }
+  // The count rows, and only they, are the ones that only warn (the spending one aside).
+  if ((interp === 'vol1_counts_warn_only') !== (counted && !c.spending)) {
+    throw new Error(`Vol. 1 curse ${c.id}: count-row interpretation and predicate disagree`);
+  }
+  const nonEmpty = (v) => typeof v === 'string' && v !== '';
+  if (s3Has(S3_EXPANSION_ZERO_FALLBACK, c.id)) {
+    const fb = S3_EXPANSION_ZERO_FALLBACK[c.id];
+    if (!counted || !Array.isArray(fb) || fb.length !== 4 || !fb.every(nonEmpty)
+      || fb[0] === pk || !s3Has(S3_CURSE_PREDICATE_WORDS, fb[0])) {
+      throw new Error(`Vol. 1 curse ${c.id}: fallback zero wording is malformed`);
+    }
+  }
+  if (s3Has(S3_EXPANSION_FALLBACK_RULE, c.id)
+    && (!s3Has(S3_EXPANSION_ZERO_FALLBACK, c.id) || !nonEmpty(S3_EXPANSION_FALLBACK_RULE[c.id])
+      || S3_EXPANSION_FALLBACK_RULE[c.id] === c.removalRule)) {
+    throw new Error(`Vol. 1 curse ${c.id}: fallback removal rule is malformed`);
+  }
+  if (s3Has(S3_EXPANSION_LAYER_ABSENT, c.id)) {
+    const la = S3_EXPANSION_LAYER_ABSENT[c.id];
+    if (!counted || s3Has(S3_EXPANSION_ZERO_FALLBACK, c.id) || !Array.isArray(la)
+      || la.length !== 2 || !la.every(nonEmpty) || !la[0].startsWith('Not measured: ')
+      || /\d/.test(la[1])) {
+      throw new Error(`Vol. 1 curse ${c.id}: absent-layer wording is malformed`);
+    }
+  }
 }
 for (const id of [...Object.keys(S3_EXPANSION_UNMEASURED), ...Object.keys(S3_EXPANSION_ZERO),
+  ...Object.keys(S3_EXPANSION_ZERO_FALLBACK), ...Object.keys(S3_EXPANSION_FALLBACK_RULE),
+  ...Object.keys(S3_EXPANSION_LAYER_ABSENT),
   ...Object.keys(S3_EXPANSION_CURSE_INTERP)]) {
   if (!EXPANSION_CURSES.some((c) => c.id === id)) {
     throw new Error(`Vol. 1 audit table names an unknown curse: ${id}`);
@@ -2418,29 +2508,43 @@ for (const id of [...Object.keys(S3_EXPANSION_UNMEASURED), ...Object.keys(S3_EXP
  * Decide keep / warn / remove for the 50 Expansion Pack Vol. 1 curses, in
  * EXPANSION_CURSES order. worker.js appends these after `auditCurses`' rows.
  *
- * No row is ever `player-choice`, and the only path to `remove` is a distance
- * gate with a measured diameter AND a finite border box: the card's casting
- * distance (the shorter of its two printings) strictly over the farthest apart
- * the two sides can be, `max(diameterM + 2 × zoneRadiusM, bbox diagonal +
- * zoneRadiusM)`. An OSM zero only warns. With `geo` unavailable the six count
- * rows keep and degrade `osm_unavailable`; gate rows still decide from
- * `metrics` and `geo.bbox`.
+ * Five kinds of row: GATE, COUNT, CLEARANCE, UNMEASURED and STATIC (the block
+ * comment above). No row is ever `player-choice`, and the only path to `remove` is
+ * a distance gate with a measured diameter AND a finite border box: the card's
+ * casting distance (the shorter of its two printings) strictly over the farthest
+ * apart the two sides can be, `max(diameterM + 2 × zoneRadiusM, bbox diagonal +
+ * zoneRadiusM)`. An OSM zero only warns, and so does little or no ground far from
+ * every stop. With `geo` unavailable the eight count rows keep and degrade
+ * `osm_unavailable`; gate rows still decide from `metrics` and `geo.bbox`, and the
+ * clearance row from `vol1.stationClearance`.
+ *
+ * A count row reads its source from `geo.curseSources` (absent: no known source).
+ * Pomologist and Bargain Hunter answered by the base `grocery` / `shop` count print
+ * that predicate's words and zero wording; Post Office and Archaeologist whose own
+ * layer the map files lack (source null) keep, count null, no degrade, and are
+ * listed as not measured.
  *
  * Each row is a CurseAudit plus four fields base rows never carry: `pack`,
  * `spending`, `unmeasured`, `unsettled`.
  *
  * @param {Object} size  reads `name` and `zoneRadiusM`
- * @param {Object} geo   reads `available`, `curseCounts`, `bbox` (S, W, N, E)
+ * @param {Object} geo   reads `available`, `curseCounts`, `curseSources`, `bbox` (S, W, N, E)
  * @param {Object} gtfsFacts unused; kept so the call mirrors `auditCurses`
  * @param {string|null} countryCode unused; kept so the call mirrors `auditCurses`
  * @param {Object|null} [metrics] the `networkMetrics()` table, for `diameterM`
+ * @param {{stationClearance?: Object|null}|null} [vol1] worker-computed Vol. 1 measurements:
+ *   `stationClearance` is `gtfs/network.js` stationClearance's result, or null
  * @returns {Array<Object>} CurseAudit rows
  */
-export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics = null) {
+export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics = null,
+  vol1 = null) {
   // A missing size or geo is "not evaluated", never a throw and never a measured zero.
   size = size || {};
   geo = geo || {};
   const counts = geo.available && geo.curseCounts ? geo.curseCounts : {};
+  // Which predicate answered each count row; ignored, like the counts, with geo unavailable.
+  const sources = geo.available && geo.curseSources && typeof geo.curseSources === 'object'
+    ? geo.curseSources : {};
   // Numbers only: `Number(null)` is 0, and a radius of 0 would shrink the reach, which
   // is the direction that removes a curse.
   const D = metrics && typeof metrics.diameterM === 'number' ? metrics.diameterM : NaN;
@@ -2448,6 +2552,16 @@ export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics 
   const b = Array.isArray(geo.bbox) && geo.bbox.length === 4
     && geo.bbox.every((v) => typeof v === 'number' && Number.isFinite(v)) ? geo.bbox : null;
   const diag = b ? haversineM(b[0], b[1], b[2], b[3]) : NaN;
+  // Measured at the audit's own distance, or not at all. `clearShare` is the estimate the
+  // threshold and the printed figure use; `openSqM === 0` is the exact "none".
+  const sc = vol1 && typeof vol1 === 'object' ? vol1.stationClearance : null;
+  const clearM = VOL1_STATION_CLEARANCE_M;
+  const share = sc && typeof sc === 'object' && sc.clearanceM === clearM
+    && typeof sc.clearShare === 'number' && Number.isFinite(sc.clearShare)
+    && sc.clearShare >= 0 && sc.clearShare <= 1
+    && typeof sc.openSqM === 'number' && Number.isFinite(sc.openSqM) && sc.openSqM >= 0
+    ? sc.clearShare : null;
+  const noneClear = share !== null && sc.openSqM === 0;
   const unsettledIds = EXPANSION_DECK.unsettledCurseIds;
   const aboveSmall = EXPANSION_DECK.unsettledAboveSmall;
   const out = [];
@@ -2455,15 +2569,29 @@ export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics 
   for (const c of EXPANSION_CURSES) {
     const pk = c.predicateKey || '';
     const nonOsm = S3_EXPANSION_NON_OSM_PREDICATES.includes(pk);
-    const raw = pk && !nonOsm && s3Has(counts, c.id) ? counts[c.id] : null;
+    const counted = pk !== '' && !nonOsm;
+    // A source is honoured only when it is one this row can have: its own predicate, its
+    // fallback, or null where an absent layer has no stand-in. Anything else is unknown.
+    const fb = s3Has(S3_EXPANSION_ZERO_FALLBACK, c.id) ? S3_EXPANSION_ZERO_FALLBACK[c.id] : null;
+    const s = counted && s3Has(sources, c.id) ? sources[c.id] : undefined;
+    const src = (s === pk || (fb !== null && s === fb[0])
+      || (s === null && s3Has(S3_EXPANSION_LAYER_ABSENT, c.id))) ? s : undefined;
+    const layerAbsent = src === null;
+    const onFallback = fb !== null && src === fb[0];
+    const raw = counted && !layerAbsent && s3Has(counts, c.id) ? counts[c.id] : null;
     // Absent is not zero, and neither is anything that is not a count.
     const count = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
-    const unmeasured = s3Has(S3_EXPANSION_UNMEASURED, c.id);
-    const predicate = s3Has(S3_CURSE_PREDICATE_WORDS, pk) ? S3_CURSE_PREDICATE_WORDS[pk]
-      : unmeasured ? S3_EXPANSION_UNMEASURED[c.id] : 'not map-contingent';
+    const unmeasured = s3Has(S3_EXPANSION_UNMEASURED, c.id) || layerAbsent;
+    const wordsKey = onFallback ? fb[0] : pk;
+    const predicate = layerAbsent ? S3_EXPANSION_LAYER_ABSENT[c.id][0]
+      : s3Has(S3_CURSE_PREDICATE_WORDS, wordsKey) ? S3_CURSE_PREDICATE_WORDS[wordsKey]
+        : unmeasured ? S3_EXPANSION_UNMEASURED[c.id] : 'not map-contingent';
     let action = 'keep';
     let lead = '';
-    let detail = c.removalRule;
+    // A fallback row keeps the removal rule it had before the Vol. 1 layers existed.
+    const rule = onFallback && s3Has(S3_EXPANSION_FALLBACK_RULE, c.id)
+      ? S3_EXPANSION_FALLBACK_RULE[c.id] : c.removalRule;
+    let detail = rule;
     const facts = c.test ? [fact(c.test, 'filter')] : [];
     /** @type {string|null} */ let degrade = null;
 
@@ -2512,14 +2640,55 @@ export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics 
           fact(`map allows ${reachText}`, 'arrows-left-right'),
         );
       }
+    } else if (pk === 'station_clearance') {
+      // Feed geometry, not OSM: it decides on a dead world too, and its count stays null.
+      if (share === null) {
+        degrade = 'not_evaluated';
+        detail = `${c.removalRule} Ground away from every stop was not measured on this run.`;
+      } else {
+        // Rounded DOWN to a tenth of a percent (the nudge absorbs float error such as
+        // 0.049 * 1000 = 48.99…), so a kept share never prints under the threshold, and
+        // capped a tenth under it when flagged, so a flagged share never prints as the
+        // threshold or more. Under a tenth of a percent it is words, not a figure: the
+        // share is an estimate, and "none" is kept for the exact test.
+        const flagged = share < VOL1_CLEAR_GROUND_RARE_SHARE;
+        const tiny = share < 0.001;
+        const down = Math.floor(share * 1000 + 1e-9) / 1000;
+        const shareText = pct(flagged
+          ? Math.min(down, (Math.ceil(VOL1_CLEAR_GROUND_RARE_SHARE * 1000) - 1) / 1000)
+          : down, 1);
+        if (noneClear) {
+          action = 'warn';
+          lead = 'no ground far enough from every stop';
+          detail = `${c.removalRule} No point inside the border lies ${num(clearM)} m or more `
+            + 'from every stop this map serves, so the seekers cannot pay the cost anywhere '
+            + 'inside it. It is flagged, never removed.';
+          facts.push(fact('none inside the border', 'circle-minus', 'warning'));
+        } else if (flagged) {
+          action = 'warn';
+          lead = 'little ground far enough from every stop';
+          detail = `${c.removalRule} ${tiny ? 'Almost none' : `Only about ${shareText}`} of `
+            + `the border lies ${num(clearM)} m or more from every stop this map serves, so the `
+            + 'seekers must head for those gaps to pay the cost.';
+          facts.push(fact(`${tiny ? 'almost none' : shareText} of the border clear of stops`,
+            'ruler-horizontal', 'warning', fillPct(share)));
+        } else {
+          detail = `${c.removalRule} About ${shareText} of the border lies ${num(clearM)} m or `
+            + 'more from every stop this map serves.';
+          facts.push(fact(`${shareText} of the border clear of stops`, 'ruler-horizontal',
+            'neutral', fillPct(share)));
+        }
+      }
     } else if (pk) {
-      if (count === null) {
-        detail = `${c.removalRule} The count was not available on this run.`;
+      if (layerAbsent) {
+        detail = `${rule} ${S3_EXPANSION_LAYER_ABSENT[c.id][1]}`;
+      } else if (count === null) {
+        detail = `${rule} The count was not available on this run.`;
       } else if (count === 0) {
-        const z = S3_EXPANSION_ZERO[c.id];
+        const z = onFallback ? fb.slice(1) : S3_EXPANSION_ZERO[c.id];
         action = 'warn';
         lead = z[0];
-        detail = `${c.removalRule} ${z[1]}`;
+        detail = `${rule} ${z[1]}`;
         facts.push(fact(z[2], 'circle-minus', 'warning'));
       }
     }
@@ -2531,7 +2700,7 @@ export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics 
       && !(aboveSmall.includes(c.id) && size.name === 'small');
     if (unsettled) facts.push(fact('cost unsettled', 'circle-question', 'warning'));
 
-    if (degrade === null && count === null && pk && !nonOsm) {
+    if (degrade === null && count === null && pk && !nonOsm && !layerAbsent) {
       degrade = geo.available ? 'osm_not_queried' : 'osm_unavailable';
     }
 

@@ -23,10 +23,16 @@ THE WORLD MIRRORS WHAT build.py PRODUCES (DESIGN.md Phase 0 + Phase 1):
   * `green`, `green_recreation_ground` and `animal_delta` satisfy the partition
     identity the client reconstructs the habitat count from (R2);
   * the density grid omits zero-valued counts per cell (R4);
-  * `pitch`, `coastline`, `curse_cairn_terrain` and `animal_delta` are built from an
-    embedded OSM XML fixture THROUGH build.py's real per-layer pipeline, so the
-    double-emit fix, the diagonal pass and the absent-column `where` guard run on the
-    actual code. This needs the `osmium` and `ogr2ogr` binaries.
+  * `pitch`, `coastline`, `curse_cairn_terrain`, `animal_delta` and the four Expansion
+    Pack Vol. 1 count-only layers (`curse_fruit_source`, `curse_historic_structure`,
+    `curse_post_office`, `curse_retail_shop`) are built from an embedded OSM XML fixture
+    THROUGH build.py's real per-layer pipeline, so the double-emit fix, the diagonal
+    pass, the absent-column `where` guard, the per-layer geometry classes and the
+    per-layer `extra_tags` scoping run on the actual code. This needs the `osmium` and
+    `ogr2ogr` binaries;
+  * the `grocery` and `shop` categories are hand-written over the same fixture shops,
+    so the Vol. 1 fallbacks (Pomologist on groceries, Bargain Hunter on every shop) can
+    be checked against a world that lacks the Vol. 1 layers.
 
 Geometry is placed around Grand Rapids, MI so the numbers are recognisable next to the
 reference figures quoted in osm/geodata.js.
@@ -102,6 +108,25 @@ LAYERS: dict[str, list] = {
     "library": [
         ("n501", {"name": "Main Library", "opening_hours": "24/7"},
          "POINT (-85.6710 42.9670)"),
+    ],
+    # The fallback categories for Pomologist and Bargain Hunter, over the SAME shops
+    # PIPELINE_OSM_HEAD carries (n7201-n7207), so a world without the Vol. 1 layers
+    # answers from them: grocery is supermarket|greengrocer|convenience (the corner shop
+    # and the post partner too), shop is every shop=* node, services and vacant ones
+    # included.
+    "grocery": [
+        ("n7201", {"name": "Test Supermarket"}, "POINT (-85.6640 42.9700)"),
+        ("n7202", {"name": "Test Greengrocer"}, "POINT (-85.6640 42.9705)"),
+        ("n7204", {"name": "Test Corner Shop"}, "POINT (-85.6640 42.9715)"),
+        ("n7207", {"name": "Test Post Partner"}, "POINT (-85.6640 42.9730)"),
+    ],
+    "shop": [
+        ("n7201", {"name": "Test Supermarket"}, "POINT (-85.6640 42.9700)"),
+        ("n7202", {"name": "Test Greengrocer"}, "POINT (-85.6640 42.9705)"),
+        ("n7204", {"name": "Test Corner Shop"}, "POINT (-85.6640 42.9715)"),
+        ("n7205", {"name": "Test Barber"}, "POINT (-85.6640 42.9720)"),
+        ("n7206", {}, "POINT (-85.6640 42.9725)"),
+        ("n7207", {"name": "Test Post Partner"}, "POINT (-85.6640 42.9730)"),
     ],
     # The positive term of the R2 partition identity, and a real category. landuse
     # (forest, grass, recreation_ground) is build-only and does not ship.
@@ -182,7 +207,10 @@ DIAGONAL_LAYERS: dict[str, list[str]] = {
 #
 # An OSM XML fixture with the cases DESIGN.md Phase 0 exists for:
 #   w7101  a CLOSED way (leisure=pitch)      — must export exactly ONCE (the old
-#                                              all-types export wrote it twice);
+#                                              all-types export wrote it twice); its
+#                                              ring also carries the two scoping
+#                                              probes as collinear vertices, so its
+#                                              envelope, area and count are unchanged;
 #   w7102  an UNCLOSED way with an area tag  — a mapping error, dropped by the
 #                                              point,polygon geometry class;
 #   w7103  a closed coastline way (island)   — the mixed-layer case: linestring must
@@ -198,7 +226,31 @@ DIAGONAL_LAYERS: dict[str, list[str]] = {
 # the attribute filter; under `-skipfailures` that is exit 0 with every feature copied
 # UNFILTERED. This is the regression test for `build.rewrite_where`: if the fold breaks,
 # the diagonal count stops being 4 and `test-pipeline.mjs` fails on the R2 identity.
-PIPELINE_KEYS = ("pitch", "coastline", "curse_cairn_terrain", "animal_delta")
+#
+# The four Expansion Pack Vol. 1 count-only layers, over the shops, post offices and
+# historic objects n7201-n7212 and w7301 (all inside the test bbox):
+#   curse_fruit_source        3   n7201 supermarket, n7202 greengrocer, n7203 marketplace
+#                                 (n7204 convenience and n7207 left out);
+#   curse_retail_shop         4   n7201, n7202, n7204, n7207 (n7205 hairdresser and
+#                                 n7206 vacant left out);
+#   curse_post_office         2   n7207 post_partner on a shop, n7208 amenity=post_office
+#                                 (n7209 post_depot and probe 3000000002 left out);
+#   curse_historic_structure  4   n7210 wayside_cross, n7212 memorial, w7301 castle ONCE
+#                                 (a closed way, deduped), probe 3000000001 boundary_stone
+#                                 (n7211 archaeological_site left out).
+# A missing scoped key would fold its layer's `where` to None and `build_pipeline_layers`
+# raises "produced no output".
+#
+# THE SCOPING PROBES. Node 3000000001 carries ONLY historic=boundary_stone and node
+# 3000000002 ONLY post_office=post_depot; both are collinear vertices of the pitch way
+# w7101, so pitch's cut pulls them in as references. With `historic` and `post_office`
+# scoped to their own layers (`extra_tags`), osmium finds no listed tag on either and
+# exports neither into pitch's stream. Were either key global, its probe would become a
+# record there and its id above 2^31 - 1 would widen pitch's `osm_id` column from
+# FlatGeobuf INT to LONG: test-pipeline.mjs asserts INT.
+PIPELINE_KEYS = ("pitch", "coastline", "curse_cairn_terrain", "animal_delta",
+                 "curse_fruit_source", "curse_historic_structure", "curse_post_office",
+                 "curse_retail_shop")
 
 # Generated into the fixture from the SAME WKT the hand-written layers use, so the
 # envelopes cannot drift. Tags are build-only (`leisure`, `natural`, `name`); no `landuse`.
@@ -239,8 +291,56 @@ PIPELINE_OSM_HEAD = """<?xml version='1.0' encoding='UTF-8'?>
   <node id="7018" lat="42.9565" lon="-85.6710">
     <tag k="natural" v="beach"/>
   </node>
+  <node id="7201" lat="42.9700" lon="-85.6640">
+    <tag k="shop" v="supermarket"/>
+  </node>
+  <node id="7202" lat="42.9705" lon="-85.6640">
+    <tag k="shop" v="greengrocer"/>
+  </node>
+  <node id="7203" lat="42.9710" lon="-85.6640">
+    <tag k="amenity" v="marketplace"/>
+  </node>
+  <node id="7204" lat="42.9715" lon="-85.6640">
+    <tag k="shop" v="convenience"/>
+  </node>
+  <node id="7205" lat="42.9720" lon="-85.6640">
+    <tag k="shop" v="hairdresser"/>
+  </node>
+  <node id="7206" lat="42.9725" lon="-85.6640">
+    <tag k="shop" v="vacant"/>
+  </node>
+  <node id="7207" lat="42.9730" lon="-85.6640">
+    <tag k="shop" v="convenience"/>
+    <tag k="post_office" v="post_partner"/>
+  </node>
+  <node id="7208" lat="42.9735" lon="-85.6640">
+    <tag k="amenity" v="post_office"/>
+  </node>
+  <node id="7209" lat="42.9740" lon="-85.6640">
+    <tag k="amenity" v="post_depot"/>
+  </node>
+  <node id="7210" lat="42.9745" lon="-85.6640">
+    <tag k="historic" v="wayside_cross"/>
+  </node>
+  <node id="7211" lat="42.9750" lon="-85.6640">
+    <tag k="historic" v="archaeological_site"/>
+  </node>
+  <node id="7212" lat="42.9755" lon="-85.6640">
+    <tag k="historic" v="memorial"/>
+    <tag k="memorial" v="plaque"/>
+  </node>
+  <node id="7311" lat="42.9620" lon="-85.6700"/>
+  <node id="7312" lat="42.9620" lon="-85.6690"/>
+  <node id="7313" lat="42.9630" lon="-85.6690"/>
+  <node id="7314" lat="42.9630" lon="-85.6700"/>
+  <node id="3000000001" lat="42.9560" lon="-85.6650">
+    <tag k="historic" v="boundary_stone"/>
+  </node>
+  <node id="3000000002" lat="42.9570" lon="-85.6640">
+    <tag k="post_office" v="post_depot"/>
+  </node>
   <way id="7101">
-    <nd ref="7001"/><nd ref="7002"/><nd ref="7003"/><nd ref="7004"/><nd ref="7001"/>
+    <nd ref="7001"/><nd ref="3000000001"/><nd ref="7002"/><nd ref="3000000002"/><nd ref="7003"/><nd ref="7004"/><nd ref="7001"/>
     <tag k="leisure" v="pitch"/>
     <tag k="name" v="Closed Pitch"/>
   </way>
@@ -260,6 +360,11 @@ PIPELINE_OSM_HEAD = """<?xml version='1.0' encoding='UTF-8'?>
   <way id="7105">
     <nd ref="7014"/><nd ref="7015"/><nd ref="7016"/><nd ref="7017"/><nd ref="7014"/>
     <tag k="natural" v="wood"/>
+  </way>
+  <way id="7301">
+    <nd ref="7311"/><nd ref="7312"/><nd ref="7313"/><nd ref="7314"/><nd ref="7311"/>
+    <tag k="historic" v="castle"/>
+    <tag k="building" v="yes"/>
   </way>
 """
 
@@ -396,8 +501,8 @@ def main() -> int:
     if missing:
         raise SystemExit(
             f"make-test-world needs {', '.join(missing)} on PATH — the same binaries "
-            "the real build uses (osmium-tool and gdal packages). Three test layers "
-            "are built through build.py's actual pipeline, not imitated.")
+            f"the real build uses (osmium-tool and gdal packages). {len(PIPELINE_KEYS)} "
+            "test layers are built through build.py's actual pipeline, not imitated.")
 
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "build/test-world")
     out.mkdir(parents=True, exist_ok=True)

@@ -12,8 +12,16 @@ them. It answers three questions:
      from shards.json but still in R2 would merge stale data, and for density
      that DOUBLE-COUNTS because its cells were reassigned along the difference
      chain. So the manifest set must equal shards.json's id set exactly, both
-     directions, per cover. `--skip-cover-check` is the logged escape hatch for
-     deliberate partial merges.
+     directions, per cover. The TABLE must be exact too: every planned layer
+     (checked after --only-layers narrows the plan) must be in each feature shard's
+     table, which is build.py's `table_layers` stamp, or for a manifest with no
+     stamp the 36 keys of a32256f, the last table built before the stamp existed
+     (UNSTAMPED_TABLE_LAYERS). A shard built before a layer joined
+     categories.json omits that layer, and a full plan would publish it as
+     `features: 0` there, which the client reads as a real zero, so such a shard
+     is refused until the feature shards are rebuilt; a canary of layers the
+     shard's table did carry is not. `--skip-cover-check` is the logged escape
+     hatch for deliberate partial merges; it downgrades both to warnings.
 
   2. HOW MANY DENSITY BANDS? N = ceil(total cells / --cells-per-band), summed at
      runtime from the fine manifests' `layers.density.features`, never hard-coded.
@@ -74,12 +82,13 @@ def read_manifests(root: Path) -> dict[str, dict]:
     return out
 
 
+def listing(ids: list[str]) -> str:
+    head = ", ".join(ids[:10])
+    return head + (f", … and {len(ids) - 10} more" if len(ids) > 10 else "")
+
+
 def cover_problems(kind: str, got: set[str], want: set[str]) -> list[str]:
     problems = []
-
-    def listing(ids: list[str]) -> str:
-        head = ", ".join(ids[:10])
-        return head + (f", … and {len(ids) - 10} more" if len(ids) > 10 else "")
 
     missing = sorted(want - got)
     if missing:
@@ -94,6 +103,69 @@ def cover_problems(kind: str, got: set[str], want: set[str]) -> list[str]:
             f"stale shards from an older cover. Merging them double-counts "
             f"density (their cells were reassigned along the difference chain); "
             f"delete their R2 prefixes before merging: {listing(extra)}")
+    return problems
+
+
+# The feature-layer keys of categories.json at a32256f, the last table build.py ran
+# without stamping `table_layers`. A shard manifest with no stamp is read as this
+# table: it may carry these layers and no other. Frozen on purpose: every layer added
+# since is known to every stamped shard, and an unstamped shard never knew it.
+UNSTAMPED_TABLE_LAYERS = frozenset({
+    "advertising", "amusement_park", "animal_delta", "aquarium", "bench", "cafe",
+    "coastline", "commercial_airport", "curse_cairn_terrain", "curse_travel_agent_stop",
+    "curse_water", "fast_food", "foreign_consulate", "golf_course", "green",
+    "green_recreation_ground", "grocery", "high_speed_rail", "hospital", "library",
+    "mountain", "movie_theater", "museum", "newsagent", "park", "pitch",
+    "place_of_worship", "platform", "rail_line", "rail_station", "restaurant",
+    "shelter", "shop", "toilets", "water", "zoo",
+})
+
+
+def table_problems(kind: str, manifests: dict[str, dict],
+                   planned: list[str]) -> list[str]:
+    """Shards built from an older layer table than the one being planned.
+
+    build.py stamps every manifest with `table_layers`, the sorted feature-layer
+    keys of the table it ran; a manifest with no stamp predates it and is read as
+    UNSTAMPED_TABLE_LAYERS. A shard whose table lacks a planned key came from a
+    build that did not know that layer, so it carries no file for it. merge.py
+    cannot tell that from "looked and found nothing": a layer no shard lists merges
+    to `features: 0`, and a layer only the stale shards omit merges short in their
+    regions. Either way the client reads a real zero, so this is refused like a
+    cover mismatch. A stamp that is present but not a list of strings is refused
+    whatever is planned: nothing can be said about what that shard carries.
+    """
+    want = set(planned)
+    stale: list[str] = []
+    malformed: list[str] = []
+    short: set[str] = set()
+    for shard_id, manifest in sorted(manifests.items()):
+        if "table_layers" not in manifest:
+            carried = UNSTAMPED_TABLE_LAYERS
+        else:
+            stamp = manifest["table_layers"]
+            if not isinstance(stamp, list) or not all(isinstance(k, str) for k in stamp):
+                malformed.append(shard_id)
+                continue
+            carried = set(stamp)
+        lacking = want - carried
+        if lacking:
+            stale.append(shard_id)
+            short |= lacking
+    problems = []
+    if stale:
+        problems.append(
+            f"{kind}: {len(stale)} shard manifest(s) were built from an older layer "
+            f"table, one without {listing(sorted(short))} (an absent table_layers "
+            f"stamp reads as a32256f's {len(UNSTAMPED_TABLE_LAYERS)} layers): "
+            f"{listing(stale)}. A merge would publish those layers as features: 0 "
+            f"there, which the client reads as a real zero; rebuild the feature "
+            f"shards (world-rebuild.yml) first.")
+    if malformed:
+        problems.append(
+            f"{kind}: {len(malformed)} shard manifest(s) carry a table_layers stamp "
+            f"that is not a list of layer keys, so what they carry is unknown: "
+            f"{listing(malformed)}. Rebuild those shards.")
     return problems
 
 
@@ -124,7 +196,8 @@ def main(argv: list[str] | None = None) -> int:
                              "§Phase 6)")
     parser.add_argument("--skip-cover-check", action="store_true",
                         help="tolerate a manifest set that does not equal "
-                             "shards.json's id set (DELIBERATE partial merges "
+                             "shards.json's id set, or feature shards built from "
+                             "an older layer table (DELIBERATE partial merges "
                              "only — the merged counts will be short, or stale "
                              "shards will be merged in)")
     args = parser.parse_args(argv)
@@ -197,6 +270,20 @@ def main(argv: list[str] | None = None) -> int:
                      "merge nothing and look like a pass. Pick a layer the "
                      "shards actually carry (or fix the typo).")
         layer_keys = [key for key in layer_keys if key in set(wanted)]
+
+    # Table exactness (question 1), against the plan as narrowed above: a shard whose
+    # build predates a planned layer would merge it as features: 0, while a canary of
+    # layers every shard's table carried merges as it always did. Density shards
+    # carry no feature layers and are not checked.
+    planned = layer_keys
+    stale = table_problems("feature", feature, planned)
+    if stale:
+        problems += stale
+        for problem in stale:
+            print(("warning" if args.skip_cover_check else "error")
+                  + ": " + problem, file=sys.stderr)
+        if not args.skip_cover_check:
+            return 1
 
     plan = {
         "cells": cells,

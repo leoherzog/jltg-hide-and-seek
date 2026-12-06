@@ -12,11 +12,16 @@
  * category, are printed verbatim in provenance, and `tools/osm-world/categories.json`
  * is a mechanical translation that must be checkable against them.
  *
- * Budget on the reference map: ~303 range requests, ~14.7 MB, ~18 s (measured
- * 2026-08-25; the seconds are the network's and vary ~20%). Never adjust these by
- * arithmetic. Nothing here caches; the files are served `max-age=31536000`, so the
- * browser's HTTP cache makes a second run cheap. Every round-trip is announced through
- * `onProgress(done, total, label)`.
+ * Budget on the reference map with Expansion Pack Vol. 1 off: ~303 range requests,
+ * ~14.7 MB, ~18 s (measured 2026-08-25; the seconds are the network's and vary ~20%).
+ * Never adjust these by arithmetic. With the pack on, a world that lists the pack's four
+ * count-only curse layers (`EXPANSION_CURSE_WORLD_LAYERS`) adds a reader header and an
+ * R-tree walk per layer; that cost has not been measured, so re-measure it after the next
+ * world rebuild rather than add to these figures. Nothing here caches; the files are served `max-age=31536000`, so the
+ * browser's HTTP cache makes a second run cheap. Every round-trip on the base path is
+ * announced through `onProgress(done, total, label)`; the Expansion Pack Vol. 1
+ * curse-layer reads, which happen only with the flag on, run unannounced after the curse
+ * phase has finished.
  *
  * Everything below is deterministic: no wall clock reaches a return value, every
  * dict/set is iterated through a sort, every tie-break ends in a stable OSM id.
@@ -398,10 +403,14 @@ export const CURSE_PREDICATE_MAP = Object.freeze([
 // consulted: `geo.curseCounts`, the `curse-audit` provenance row, the log and the request
 // stream are exactly the base game's.
 //
-// Every source is already in `raw` or `geo.counts` on a base run, so these tables cost
-// ZERO new requests. They add no GEO_CATEGORIES entry, no world layer and no density
-// wiring, and none of the base curse tables above gains a row. Every expansion count is a
-// warn-only signal: `rules/audit.js` never removes a Vol. 1 curse on an OSM zero.
+// Four predicates read count-only world layers built for the pack
+// (`EXPANSION_CURSE_WORLD_LAYERS`); every other source is already in `raw` or `geo.counts`
+// on a base run. New requests: none with the flag off; none on a world whose manifest lacks
+// the four layers (an absent layer never gets a reader); on a world that lists them, a
+// reader header plus an R-tree walk per layer, through the same FIFO gate as every other
+// read. They add no GEO_CATEGORIES entry and no density wiring, and none of the base curse
+// tables above gains a row. Every expansion count is a warn-only signal: `rules/audit.js`
+// never removes a Vol. 1 curse on an OSM zero.
 
 // Vol. 1 predicates that are exactly a category already fetched (`geo.counts[key]`).
 export const EXPANSION_CURSE_FROM_CATEGORY = Object.freeze(['commercial_airport', 'museum']);
@@ -414,21 +423,76 @@ export const EXPANSION_CURSE_SUMS = Object.freeze([
   Object.freeze(['water_or_coast', 'water', 'coastline']),
 ]);
 
-// Vol. 1 curse id → predicate. `shop`, `grocery` and `animal_habitat` are base predicates
-// already in `raw`. Sorted by id.
+// Vol. 1 predicates that read a count-only world layer built for the pack: [predicate,
+// layer], sorted by predicate. Bbox diagonals with no properties, like `curse_water`
+// (tools/osm-world/categories.json `_vol1_curse_comment`). Read ONLY with the flag on,
+// after the base curse loop, serially, each in its own try, through `curseLayerCount` with
+// NO fallback expression. A world merged before these layers joined the build table lists
+// none of them and costs no request for them.
+export const EXPANSION_CURSE_WORLD_LAYERS = Object.freeze([
+  Object.freeze(['fruit_source', 'curse_fruit_source']),
+  Object.freeze(['historic_structure', 'curse_historic_structure']),
+  Object.freeze(['post_office', 'curse_post_office']),
+  Object.freeze(['retail_shop', 'curse_retail_shop']),
+]);
+
+// [predicate, base predicate]. When a Vol. 1 layer above is absent from the manifest or
+// cannot be read, its curse is answered by the base predicate already in `raw`, exactly as
+// it was before the layer existed. `post_office` and `historic_structure` have no stand-in:
+// absent, their curses are not measured.
+export const EXPANSION_CURSE_FALLBACKS = Object.freeze([
+  Object.freeze(['fruit_source', 'grocery']),
+  Object.freeze(['retail_shop', 'shop']),
+]);
+
+// Overpass QL for each Vol. 1 layer, mirroring that layer's `where` in
+// tools/osm-world/categories.json value for value (tools/test-expansion.mjs checks the
+// parity). Keyed and ordered like EXPANSION_CURSE_WORLD_LAYERS. Appended to the
+// `curse-audit` provenance row only for a layer that answered its curse on this run; a
+// fallback prints the base selector already on that row.
+export const EXPANSION_CURSE_LAYER_SELECTORS = Object.freeze([
+  Object.freeze(['fruit_source',
+    'nwr["shop"~"^(farm|greengrocer|supermarket)$"]({{bbox}});'
+    + 'nwr["amenity"="marketplace"]({{bbox}});']),
+  Object.freeze(['historic_structure',
+    'nwr["historic"~"^(aqueduct|barn|boundary_stone|bridge|building|bunker|castle|castle_wall|'
+    + 'chapel|church|city_gate|citywalls|epigraph|factory|farm|folly|fort|fountain|gate|'
+    + 'granary|grave|heritage|heritage_building|highwater_mark|house|lavoir|lighthouse|'
+    + 'lime_kiln|manor|marker|memorial|milestone|monastery|monument|pillory|pound|'
+    + 'protected_building|railway_station|ruins|rune_stone|school|shelter|shieling|stone|'
+    + 'technical_monument|temple|tomb|tower|train_station|tree_shrine|villa|wall|watermill|'
+    + 'wayside_chapel|wayside_cross|wayside_shrine|windmill|yes)$"]({{bbox}});']),
+  Object.freeze(['post_office',
+    'nwr["amenity"="post_office"]({{bbox}});'
+    + 'nwr["post_office"~"^(bureau|post_annex|post_partner)$"]({{bbox}});']),
+  Object.freeze(['retail_shop',
+    'nwr["shop"]["shop"!~"^(beauty|bookmaker|car_repair|copyshop|dry_cleaning|estate_agent|'
+    + 'funeral_directors|gold_buyer|hairdresser|laundry|locksmith|lottery|massage|'
+    + 'money_lender|motorcycle_repair|no|outpost|pet_grooming|photo_studio|plant_hire|'
+    + 'printing|psychic|rental|repair|shoe_repair|storage_rental|tailor|tattoo|ticket|'
+    + 'tool_hire|travel_agency|truck_repair|vacant)$"]({{bbox}});']),
+]);
+
+// Vol. 1 curse id → predicate. `animal_habitat` is a base predicate already in `raw`;
+// `fruit_source`, `historic_structure`, `post_office` and `retail_shop` are the Vol. 1
+// world layers above, and the base `grocery` and `shop` are reached only as fallbacks.
+// Sorted by id.
 export const EXPANSION_CURSE_PREDICATE_MAP = Object.freeze([
-  Object.freeze(['bargain_hunter', 'shop']),
+  Object.freeze(['archaeologist', 'historic_structure']),
+  Object.freeze(['bargain_hunter', 'retail_shop']),
   Object.freeze(['curious_explorer', 'museum']),
   Object.freeze(['grass_toucher', 'animal_habitat']),
   Object.freeze(['planespotter', 'commercial_airport']),
-  Object.freeze(['pomologist', 'grocery']),
+  Object.freeze(['pomologist', 'fruit_source']),
+  Object.freeze(['post_office', 'post_office']),
   Object.freeze(['seabird', 'water_or_coast']),
 ]);
 
-// Selectors for the NEW predicate keys only, built from the tables that supply the counts
-// so they cannot drift: a category's own selector, and the base `water` curse selector
-// followed by the `coastline` category's. Appended to the `curse-audit` provenance row
-// only when the flag is on. A renamed category throws here, at import, not mid-run.
+// Selectors for the three new predicate keys answered from data in hand, built from the
+// tables that supply the counts so they cannot drift: a category's own selector, and the
+// base `water` curse selector followed by the `coastline` category's. Appended to the
+// `curse-audit` provenance row only when the flag is on. A renamed category throws here,
+// at import, not mid-run.
 const expansionCategorySelector = (key) => GEO_CATEGORIES.find((c) => c.key === key).selector;
 export const EXPANSION_CURSE_PREDICATE_SELECTORS = Object.freeze([
   Object.freeze(['commercial_airport', expansionCategorySelector('commercial_airport')]),
@@ -437,6 +501,40 @@ export const EXPANSION_CURSE_PREDICATE_SELECTORS = Object.freeze([
     CURSE_PREDICATE_SELECTORS.find(([k]) => k === 'water')[1]
     + expansionCategorySelector('coastline')]),
 ]);
+
+// Import-time guards for the Vol. 1 world-layer tables: a mismatch throws here, not mid-run.
+{
+  const layerPreds = EXPANSION_CURSE_WORLD_LAYERS.map(([p]) => p);
+  const selectorPreds = EXPANSION_CURSE_LAYER_SELECTORS.map(([p]) => p);
+  if (selectorPreds.length !== layerPreds.length
+    || selectorPreds.some((p, i) => p !== layerPreds[i])) {
+    throw new Error('Vol. 1 curse layers: EXPANSION_CURSE_LAYER_SELECTORS must name the '
+      + 'EXPANSION_CURSE_WORLD_LAYERS predicates, in the same order');
+  }
+  const mapPreds = new Set(EXPANSION_CURSE_PREDICATE_MAP.map(([, p]) => p));
+  for (const p of layerPreds) {
+    if (!mapPreds.has(p)) {
+      throw new Error(`Vol. 1 curse layer predicate ${p} is not in EXPANSION_CURSE_PREDICATE_MAP`);
+    }
+  }
+  const basePreds = new Set(CURSE_PREDICATE_MAP.map(([, p]) => p));
+  for (const [p, fallback] of EXPANSION_CURSE_FALLBACKS) {
+    if (!layerPreds.includes(p)) {
+      throw new Error(`Vol. 1 curse fallback for ${p}: not an `
+        + 'EXPANSION_CURSE_WORLD_LAYERS predicate');
+    }
+    if (!basePreds.has(fallback)) {
+      throw new Error(`Vol. 1 curse fallback for ${p}: ${fallback} is not a base curse predicate`);
+    }
+  }
+  const taken = new Set([...CURSE_WORLD_LAYERS.map(([, layer]) => layer),
+    ...GEO_CATEGORIES.map((c) => c.key)]);
+  for (const [, layer] of EXPANSION_CURSE_WORLD_LAYERS) {
+    if (taken.has(layer)) {
+      throw new Error(`Vol. 1 curse layer ${layer} collides with a base curse layer or a category`);
+    }
+  }
+}
 
 // ── cuisine → ISO-3166-1 alpha-2 ──────────────────────────────────────────────
 // Adjective tokens ONLY. Dishes and super-national regions are rejected and the
@@ -1315,8 +1413,29 @@ async function curseLayerCount(world, layer, terms, bbox, log, predicate) {
  * U-Turn are not OSM and must not be invented here.
  *
  * `hooks.expansionVol1 === true` (and nothing looser) also answers the Expansion Pack
- * Vol. 1 rows of `EXPANSION_CURSE_PREDICATE_MAP` from data already in hand; any other
- * value leaves the result exactly the base game's.
+ * Vol. 1 rows of `EXPANSION_CURSE_PREDICATE_MAP`: from data already in hand, and from the
+ * pack's own count-only layers (`EXPANSION_CURSE_WORLD_LAYERS`), read after the base loop,
+ * serially, each in its own try, with no progress task of their own. A layer the manifest
+ * does not list costs no request, and `EXPANSION_CURSE_FALLBACKS` then answers its curse
+ * from a base predicate already in `raw`. Any other value leaves the result exactly the
+ * base game's and reads none of those layers.
+ *
+ * `hooks.sources`, an object, is filled only with the flag on: for every Vol. 1 curse
+ * answered, `curseId →` the predicate key whose count answered it (a fallback names the
+ * base key, `grocery` or `shop`); the fallback's key with NO count when the curse's own
+ * layer is absent from the manifest and the base predicate is missing too, so the row
+ * keeps the fallback's words; `curseId → null` for a curse whose own layer is absent
+ * from the manifest and has no stand-in (`post_office`, `archaeologist`); no key for a
+ * curse not answered at all (a read that threw, a missing category or base predicate
+ * while the curse's own layer is listed). The Vol. 1 counts and sources land together
+ * or not at all.
+ *
+ * @param {Object} world
+ * @param {[number, number, number, number]} bbox
+ * @param {Object} geo the GeoData under construction (`counts`, `pois`, `admin` are read)
+ * @param {{progress?: Progress, log?: function(string, string), expansionVol1?: boolean,
+ *          sources?: Object<string, string|null>|null}} [hooks]
+ * @returns {Promise<Object<string, number>>}
  */
 export async function curseCounts(world, bbox, geo, hooks = {}) {
   const progress = hooks.progress || new Progress(null, 0);
@@ -1363,12 +1482,34 @@ export async function curseCounts(world, bbox, geo, hooks = {}) {
     if (Object.prototype.hasOwnProperty.call(raw, predicate)) counts[curseId] = raw[predicate];
   }
   // Expansion Pack Vol. 1, behind its own gate: with the flag off this block is never
-  // entered and the key set above is the base game's. Everything is read from `raw` and
-  // `geo.counts` already in memory, so it makes no request. A throw here costs only the
-  // expansion counts (they stay absent, so the audit warns), never a base one, and the
-  // rows land all together or not at all.
+  // entered, the key set above is the base game's and no Vol. 1 layer is read. The base
+  // loop has finished by now, so nothing here can knock out a base count. A throw costs
+  // only expansion counts (they stay absent, so the audit warns), never a base one.
   if (hooks.expansionVol1 === true) {
     const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const sources = hooks.sources && typeof hooks.sources === 'object' ? hooks.sources : null;
+    // The pack's own count-only layers: after the base loop, serial in table order (a
+    // deterministic log), each in its own try so a failed read costs that predicate only.
+    // A layer the manifest does not list costs no request: curseLayerCount warns, returns null.
+    /** @type {Object<string, number>} */
+    const vol1Layer = {};
+    /** @type {string[]} */
+    const vol1Absent = [];
+    for (const [predicate, layer] of EXPANSION_CURSE_WORLD_LAYERS) {
+      try {
+        if (worldLayerInfo(world, layer) === null) vol1Absent.push(predicate);
+        // An upper bound like the base layers; only a zero is exact.
+        const n = await curseLayerCount(world, layer, undefined, bbox, log, predicate);
+        if (n !== null) vol1Layer[predicate] = n;
+      } catch (exc) {
+        log('warn', `Expansion Pack Vol. 1 curse layer ${layer} could not be read: ${exc}`);
+      }
+    }
+    // Source resolution: a Vol. 1 layer's count, else a base predicate's, else the
+    // layer's fallback, else (layer absent, no stand-in) a null source and no count. A
+    // layer absent from the manifest whose fallback is not in `raw` either still names
+    // the fallback, with no count, so the row prints the words it had before the Vol. 1
+    // layers existed. The rows and their sources land all together or not at all.
     try {
       /** @type {Object<string, number>} */
       const vol1Raw = {};
@@ -1381,14 +1522,28 @@ export async function curseCounts(world, bbox, geo, hooks = {}) {
           vol1Raw[predicate] = raw[rawKey] + geo.counts[countsKey];
         }
       }
-      /** @type {Array<[string, number]>} */
+      for (const [predicate] of EXPANSION_CURSE_WORLD_LAYERS) {
+        if (has(vol1Layer, predicate)) vol1Raw[predicate] = vol1Layer[predicate];
+      }
+      const fallbackOf = Object.fromEntries(EXPANSION_CURSE_FALLBACKS);
+      /** @type {Array<[string, string|null, number|null]>} */
       const vol1 = [];
       for (const [curseId, predicate] of Array.from(EXPANSION_CURSE_PREDICATE_MAP)
         .sort((a, b) => cmpStr(a[0], b[0]) || cmpStr(a[1], b[1]))) {
-        if (has(vol1Raw, predicate)) vol1.push([curseId, vol1Raw[predicate]]);
-        else if (has(raw, predicate)) vol1.push([curseId, raw[predicate]]);
+        if (has(vol1Raw, predicate)) vol1.push([curseId, predicate, vol1Raw[predicate]]);
+        else if (has(raw, predicate)) vol1.push([curseId, predicate, raw[predicate]]);
+        else if (has(fallbackOf, predicate)) {
+          if (has(raw, fallbackOf[predicate])) {
+            vol1.push([curseId, fallbackOf[predicate], raw[fallbackOf[predicate]]]);
+          } else if (vol1Absent.includes(predicate)) {
+            vol1.push([curseId, fallbackOf[predicate], null]);
+          }
+        } else if (vol1Absent.includes(predicate)) vol1.push([curseId, null, null]);
       }
-      for (const [curseId, count] of vol1) counts[curseId] = count;
+      for (const [curseId, key, count] of vol1) {
+        if (count !== null) counts[curseId] = count;
+        if (sources) sources[curseId] = key;
+      }
     } catch (exc) {
       log('warn', `Expansion Pack Vol. 1 curse predicates failed: ${exc}`);
     }
@@ -1857,7 +2012,10 @@ const OSM_COVERAGE = Object.freeze({
  *
  * @param {Object} opts Options. Only `opts.expansionVol1` is read here: when truthy, the
  *        Expansion Pack Vol. 1 curse predicates join `curseCounts` and the `curse-audit`
- *        provenance row (no new request). False or absent is the base game, unchanged.
+ *        provenance row, `geo.curseSources` names the predicate key that answered each
+ *        Vol. 1 curse (see `curseCounts`), and the pack's count-only curse layers are read
+ *        where the manifest lists them. False or absent is the base game, unchanged: no
+ *        `curseSources` key and no Vol. 1 layer read.
  * @param {Object} border Border
  * @param {Array<Object>} zones
  * @param {Projection} proj
@@ -2137,11 +2295,22 @@ export async function collectGeodata(world, opts, border, zones, proj, radiusM, 
   const { perCountry, qualifying, tagged, total, rejected } = cuisineDetail(restaurants, host);
   geo.cuisines = perCountry;
   // Expansion Pack Vol. 1 is the one option this function reads. Off, the curse counts
-  // and the `curse-audit` row below are the base game's to the byte.
+  // and the `curse-audit` row below are the base game's to the byte, and `geo` gains no
+  // `curseSources` key. On, the row prints the three data-in-hand selectors, then the
+  // selector of each Vol. 1 layer that answered its curse (a fallback's base selector is
+  // already on the row).
   const vol1 = Boolean(opts && opts.expansionVol1);
-  geo.curseCounts = await curseCounts(world, bbox, geo, { progress, log, expansionVol1: vol1 });
+  /** @type {Object<string, string|null>|null} */
+  const curseSources = vol1 ? {} : null;
+  geo.curseCounts = await curseCounts(world, bbox, geo,
+    { progress, log, expansionVol1: vol1, sources: curseSources });
+  if (vol1) geo.curseSources = curseSources;
+  const answered = vol1
+    ? new Set(Object.values(curseSources).filter((k) => typeof k === 'string'))
+    : null;
   const curseSelectors = vol1
-    ? CURSE_PREDICATE_SELECTORS.concat(EXPANSION_CURSE_PREDICATE_SELECTORS)
+    ? CURSE_PREDICATE_SELECTORS.concat(EXPANSION_CURSE_PREDICATE_SELECTORS,
+      EXPANSION_CURSE_LAYER_SELECTORS.filter(([k]) => answered.has(k)))
     : CURSE_PREDICATE_SELECTORS;
   queries.push({
     key: 'curse-audit',

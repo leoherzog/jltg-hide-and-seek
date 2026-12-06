@@ -214,8 +214,8 @@ has a known constant value), returning the rewritten SQL, `""` for unconditional
 or `None` for can-never-match (layer omitted from the manifest, the state an empty layer
 already produces). A prefix `NOT` over a missing column raises `SystemExit` instead of
 folding — the one place SQL's UNKNOWN stops behaving like FALSE. Clauses with nothing to
-fold come back byte-identical; `test-update.py` asserts that for all 42 clauses in the
-build table.
+fold come back byte-identical; `test-update.py` asserts that for every clause in the
+build table (42 when this phase landed, 46 with the Expansion Pack Vol. 1 curse layers).
 
 ---
 
@@ -1119,6 +1119,295 @@ value gets invented next.
 - **The client budget.** The measured OSM budget on the reference border (~33 s, ~290
   range requests, ~14.6 MB) predates `rail_line`. It must be **re-measured**, not
   adjusted by arithmetic, before this ships.
+
+## Phase 8 — Expansion Pack Vol. 1 curse layers (2026-12)
+
+Four count-only curse layers, built for the Expansion Pack Vol. 1 curses the base data could
+not measure or measured only loosely: `curse_fruit_source` (Pomologist),
+`curse_historic_structure` (Archaeologist), `curse_post_office` (Post Office) and
+`curse_retail_shop` (Bargain Hunter). They are bbox diagonals with no properties, like every
+`curse_*` layer, and `osm/geodata.js` reads them only on a run with `expansionVol1` on,
+each in its own `try` after the base curse loop, so the pack-off client and its measured
+budget are unchanged. Every count is an upper bound whose only verdict is a warning on zero
+(the client never removes on one), so each selection leans toward recall. The global
+`include_tags` (36 keys) and `runtime_columns` (14) are unchanged.
+
+Every figure in this section was read from taginfo on **2026-12-06** (key/values with wiki
+descriptions, and tag/combinations where cited). They are planet-wide object counts, not
+measured layer sizes.
+
+### The four selections
+
+**`curse_fruit_source`** — places a seeker can find a named fruit variety on demand.
+
+| | objects |
+| --- | ---: |
+| kept: `shop=supermarket` | 498,655 |
+| kept: `shop=greengrocer` | 67,845 |
+| kept: `shop=farm` | 34,280 |
+| kept: `amenity=marketplace` | 101,361 |
+| **kept, total** | **702,141**, against the `grocery` category's 1,460,645 |
+| left out: `shop=convenience` | 851,871 (58% of the `grocery` category; a few bananas, rarely a named variety) |
+| left out: `shop=grocery` | 7,994 (its wiki meaning is a shop selling mostly non-perishable food) |
+| left out: `shop=department_store` | 52,864 (mostly clothing and general merchandise) |
+| left out: `shop=wholesale` | 21,266 (bulk sellers of any kind of goods, mostly to the trade) |
+
+`general`, `deli`, `health_food` and `kiosk` are left out for convenience's reason; orchards
+and fruit trees because they are seasonal and mostly private. The big-box stores among
+`department_store` and `wholesale` that do sell produce are a **known gap**, which can only
+cause a needless warning. **Geometry is the default class**, not `point,polygon`:
+`amenity=marketplace` was never measured in the `point,polygon` audit (the `grocery` category
+has no marketplace), and `curse_travel_agent_stop` already counts marketplaces with the
+default class. For a count-only layer that is safe: `diagonalize_layer` keeps the first
+record per `(osm_type, osm_id)`, so a closed way's polygon and linestring readings count
+once. The one difference is that an unclosed way carrying one of these shop tags, a mapping
+error the `grocery` category drops, is counted here, which can only raise the count. Both
+expressions are subsets of expressions already in stage 1's union (`nwr/shop`, and
+`curse_travel_agent_stop`'s amenity list), so stage 1 gains no object for this layer.
+
+**`curse_historic_structure`** — a man-made structure whose age a source can give. The
+`historic` key has 2,358,797 objects in 4,165 values. One checkable rule, applied to every
+value with at least 350 uses: keep it when its meaning is a building or structure, standing
+or ruined, or a fixed man-made marker or monument, read from the wiki where it documents the
+value and from the plain word where it does not (`bunker`, `bridge`, `wall`, `school`,
+`shelter`, `grave` and a few more are undocumented).
+
+| | values | objects |
+| --- | ---: | ---: |
+| kept | 58 | **1,906,688** (80.8%) |
+| left out, at least 350 uses | 38 | 426,357 |
+| left out, under 350 uses | the tail | 25,752 |
+| **all** | 4,165 | **2,358,797** |
+
+- `historic=yes` (193,212) is kept: 117,702 of them (60.9%) also carry `building=*`.
+- `historic=heritage` (16,882) is kept for the same reason, more strongly: 14,190 (84.1%)
+  carry `building=*` (tag/combinations).
+- `historic=stone` (5,242) is kept: its wiki meaning is a stone shaped or placed by man,
+  so it is not natural.
+- `historic=memorial` (525,011) is kept whole, plaques and stolpersteine included: each is
+  fixed to or set before something whose date it records.
+- Left out: archaeological sites (232,083, mostly buried or earthworks), earthworks and
+  traces, mines and quarries, routes, movable objects (aircraft, locomotives, wrecks and the
+  like), areas and classes (districts, battlefields, cemeteries), and a few others. The
+  standing megaliths (15,598) and petroglyphs (2,035) tagged under
+  `historic=archaeological_site` are a **known gap**: counting them would need
+  `archaeological_site` as a second key, and the gap can only cause a needless warning.
+
+It is an **allowlist**, for `rail_line`'s reason: with a 4,165-value junk tail, a value
+invented later stays out until listed. Default geometry, because `citywalls`, `wall` and
+`aqueduct` are often open ways. It needs the `historic` key, which reaches osmium only for
+this layer (below).
+
+**`curse_post_office`** — a post office near the seekers that takes letters and sells
+postage. `amenity=post_office` has 219,363 objects. The `post_office` key's values are
+`post_partner` 14,746, `post_annex` 8,282 and `bureau` 718 (the wiki's three counter types),
+then `post_depot` 38, `delivery` 26, `sorting_center` 22 and a one-digit tail. Of the
+`post_partner` objects, 9,893 (67.1%) sit on a `shop=*` and only 4,276 (29.0%) also carry
+`amenity=post_office`, so about 10,500 `post_partner` objects (14,746 - 4,276) carry no
+`amenity=post_office`, most of them on a shop (France's relais poste and partner outlets
+elsewhere), and are invisible to an amenity-only selector. The layer takes
+`amenity=post_office` plus any object tagged `post_office=bureau|post_annex|post_partner`.
+Post boxes, depots and parcel lockers are not counted (no counter that sells postage), and
+opening hours are not read. That some partners may be parcel-only is a stated risk in the
+fail-safe direction: it can only raise the count. It needs the `post_office` key, scoped
+the same way.
+
+**`curse_retail_shop`** — shops that sell goods, where a marked discount can be found in
+person. `shop` has 7,327,860 objects in 11,276 values. The layer is `shop=*` minus a
+**denylist** of the 33 values with at least 500 uses whose wiki meaning is mainly a service,
+no open shop, or an online pick-up point: 1,588,103 objects (21.7%), led by `hairdresser`
+420,368, `car_repair` 299,458, `beauty` 194,943, `vacant` 85,311 and `outpost` 84,733; the
+smallest are `psychic` 787, `truck_repair` 856, `plant_hire` 955 and `photo_studio` 1,003.
+
+- `shop=energy` is **kept**: its wiki meaning is equipment and supplies for generating
+  energy, such as solar panels or gas cylinders, which are goods, so the stated test keeps
+  it.
+- Four values are mixed, and leaving them out is **our call**, as mainly services with
+  nothing on a shelf to mark down, not a wiki fact: `ticket` 29,956, `travel_agency` 50,405,
+  `tailor` 37,153 and `locksmith` 7,523.
+- Kept on purpose as an accepted over-count: `shop=yes` 196,892 (unstated but overwhelmingly
+  retail), `car` 167,417 (dealers), `kiosk` 104,612, `mall` 79,244, `pawnbroker` 20,411 (sells
+  forfeited goods) and `telecommunication` 11,718 (phones on sale).
+- The 500 floor is kept over 5,000, which would keep `estate_agent` 4,477, `tool_hire` 2,666,
+  `printing` 2,180, `gold_buyer` 1,496 (buys, does not sell), `photo_studio`, `plant_hire`,
+  `truck_repair` and `psychic`.
+
+A denylist, unlike the historic allowlist, because nearly all of the 11,276 values are retail
+and an allowlist would drop thousands of them; a value invented later can only raise an
+upper-bound count, which suppresses a warning and never removes anything. **Geometry is
+`point,polygon`**, the `shop` category's: the selector is a subset of `shop`'s, so that
+category's two-extract measurement in the audit (1 of 27,295 in michigan, 0 of 486,941 in
+germany) covers it, and it skips the linestring double emit of every closed shop way in what
+is a second full `nwr/shop` export per shard. `shop IS NOT NULL` stays explicit because
+OGR's `NOT IN` over NULL is not relied on, as in `curse_water` and `animal_delta`. Same
+expression as the `shop` category, so stage 1 gains nothing.
+
+### `extra_tags`: a key for one layer, not a global `include_tags` key
+
+Adding `historic` to the global `include_tags` list was rejected (below). The key reaches
+osmium instead through a new optional curse-layer field, **`extra_tags`**, appended to
+`include_tags` for that layer's `osmium export` only (`build.py` `layer_include_tags`,
+written to the same
+`work/export-config.json` path, which is safe because `build.py` builds layers strictly in
+sequence). `curse_historic_structure` carries `["historic"]`, `curse_post_office` carries
+`["post_office"]`, and the other two need no new key. It is still "adding `historic` to
+`include_tags`" in the only place the list is read, and it is the only form whose
+byte-neutrality for the existing layers could be proven.
+
+**Why not the global key.** Verified against osmium-tool master: in
+`src/export/export_format.hpp`, `add_tags` sets `has_tags` only for tags that pass
+`options().tags_filter(tag)` (that is, `include_tags`), and
+`src/export/export_format_json.cpp`'s `finish_feature` commits a feature only
+`if (has_tags || options().keep_untagged)`. osmium decides that an object is untagged
+**after** `include_tags` filtering. A global `historic` would therefore newly write, into
+every existing layer's GeoJSONSeq, the way nodes and relation members in that layer's cut
+whose only listed tag is `historic` (a historic boundary stone that is a vertex of a park
+outline, a castle way inside a museum relation).
+
+- **Counts would not move.** `rewrite_where` of every one of the 36 existing feature
+  `where` clauses over the columns `{osm_type, osm_id, historic, post_office}` returns
+  `None`: no clause passes a feature with no other listed tag.
+- **Bytes could.** `convert_layer`'s `ogr2ogr` reads the GeoJSONSeq, whose driver types the
+  columns from the whole stream before `-where` runs. One exported node id above
+  2^31 − 1 widens `osm_id` from Integer to Integer64 in a layer whose own features are all
+  small-id ways (`coastline`, `rail_line` and `high_speed_rail` are way-only in practice):
+  its FlatGeobuf column becomes `Long` instead of `Int`, the file bytes change, and
+  `merge.py`'s VRT `FieldStrategy=Union` carries `Long` into the world. Rare, but possible,
+  so the "existing layers do not change" invariant could not be proven for the literal edit.
+
+**Proof sketch for the scoped edit** (same planet in, same bytes out for every existing
+layer):
+
+1. **Stage 1.** The sorted filter union gains `nwr/historic=<58 values>`,
+   `nwr/amenity=post_office` and `nwr/post_office=bureau,post_annex,post_partner` (plus the
+   fruit and retail expressions, subsets of ones already there: 40 → 45 strings). For an
+   existing layer L, stage 2 runs `osmium tags-filter interesting.osm.pbf <L.filter>`, whose
+   output is the objects matching L.filter plus their references. Both sets were already in
+   the intermediate. Objects only the new expressions pulled in neither match L.filter nor
+   are referenced by an L match (`tags-filter` adds no back-references), so L's cut is the
+   same object set in the same planet order.
+2. **Stage 2.** For a layer without `extra_tags`, `export_config` writes exactly the bytes it
+   wrote before, at the same path. Same cut, same config, same `--geometry-types`, same
+   `--index-type`: the same GeoJSONSeq.
+3. **Stage 3** is a pure function of that file and the layer's unchanged entry: identical
+   `.fgb` and manifest entry.
+4. **Stage 4** reads tags from the planet with pyosmium and never sees `include_tags` or the
+   filter union.
+5. **Stage 5.** `stage_manifest` iterates the built layers by key: existing entries
+   unchanged, four keys added, plus the top-level `table_layers` stamp (below), which only
+   `ci/merge-plan.py` reads.
+6. **Merge.** `merge.py` merges each key independently and publishes content-addressed
+   files, so unchanged inputs give unchanged files and names. Its `load_table` reads only
+   `key` and `count_only` from `curse_layers`; it never reads `extra_tags`, `geometry` or
+   `table_layers`.
+7. **Never shipped.** Both keyed layers are `count_only`, so `diagonalize_layer` drops every
+   property and the extra key cannot reach a client.
+
+`build.py`'s `load_table` enforces the boundary: it refuses `extra_tags` on a layer that is
+not `count_only`, on a density layer, an empty, repeated or non-string key, and a key
+already in `include_tags` or `runtime_columns`. It also refuses any feature layer whose
+`where` reads a column that no export writes (`include_tags` plus that layer's
+`extra_tags`), which `rewrite_where` would otherwise fold away on every shard without a
+word. Two tests pin it: `test-update.py`'s `check_extra_tags_scoping` (GDAL-free: the pinned
+global lists, every other layer's config bytes, the refusals, every feature `where` folding
+to `None` over identity columns alone), and, end to end, two probe nodes above 2^31 − 1 that
+`make-test-world.py` puts on a `pitch` outline, one tagged only `historic`, one only
+`post_office`, with `test-pipeline.mjs` asserting that `pitch.fgb`'s `osm_id` stays
+FlatGeobuf `Int`. A global key of either kind fails that assertion by construction.
+
+`service` (`rail_line`, Phase 7) was added to the global list before this rule existed, with
+no such proof; it is the unproven precedent and is left as it is.
+
+### The stage-1 filter-state sidecar
+
+Stage 1 used to skip whenever `interesting.osm.pbf` existed. A local resumed build (same
+`--work`, no `--force`) would then reuse an intermediate cut before the new expressions,
+and `curse_historic_structure` and `curse_post_office` would come out short with no error.
+`stage_filter` now records the sha256 of the sorted expressions, joined by newlines with a
+final newline, in `interesting.filter-state`, after stage 4's `density.clip-state`. It
+skips only when the intermediate exists, `--force` is off and the recorded state equals the
+current one; otherwise it logs both states and rebuilds. The sidecar is unlinked **before**
+osmium runs, so a crash mid-cut can never validate a torn file. It is a work-dir file, never
+shipped, and CI is unaffected: `build-shard.sh` clears its work dir and passes `--force`.
+The per-layer GeoJSONSeq caches are still keyed by layer key alone, so changing an existing
+layer's filter in a reused work dir still needs `--force`.
+
+### The shard `table_layers` stamp, and the stale-shard merge it refuses
+
+A full merge plan turns a layer that no shard carries into `{"features": 0}`, a path-less
+present-but-empty entry, which `osm/worldfile.js`'s `worldCount` reads as a real zero. Every
+feature shard in R2 when this table landed was built on 2026-12-04 from the old table. A
+`world-merge.yml` run dispatched on its own (an admin or transit refresh) would therefore
+publish the four new layers as `features: 0`: Post Office and Archaeologist would warn
+"none" on every map, and Pomologist and Bargain Hunter would lose their fallback to the
+grocery and shop counts.
+
+`stage_manifest` now stamps every manifest it writes with a top-level `table_layers`: the
+sorted feature-layer keys of the whole table the run used, independent of `--only` (which
+`partial` already records). `ci/merge-plan.py` refuses a plan in which any feature shard's
+table lacks a planned layer, naming the shards and the layers; it joins the existing problem
+list, so `skip_cover_check` downgrades it to a warning like the cover check. That escape
+must never be used for this: it publishes the real-zero layers. A manifest with no stamp
+predates it and is read as `UNSTAMPED_TABLE_LAYERS`, the 36 layers of a32256f's table: a
+full plan over today's shards lacks the four Vol. 1 layers and is refused, while an
+`only_layers` canary of `park` merges exactly as it did before the stamp. A stamp that is
+present but not a list of keys is refused whatever is planned. A stamp
+was chosen over "refuse when no shard carries a table key" because it also catches a mixed
+shard set, some rebuilt and some not, where the new layers would read as zero only in the
+stale regions. Nothing else reads the stamp: `merge.py` never copies it into the world
+manifest, `prune-shards.py` reads only `layers`, and the client never sees it.
+
+Totals: a full `build.py` run logs **41** manifest layers (31 categories, 9 count-only, the
+density grid), up from 37; a world merged from this table has **43** (adding `admin` and
+`transit_route`), up from 39; `world-merge.yml`'s layer matrix has 40 jobs, up from 36. The
+live world stays at 39 until a rebuild. `world-rebuild.yml` runs monthly from `main` (06:00
+UTC on the 3rd), so the next scheduled build picks the table up without a manual dispatch;
+until then a full standalone merge is refused by the stamp check.
+
+### What is NOT measured yet
+
+- **The four layers at planet scale.** No feature count or byte figure exists. From the
+  taginfo counts above, roughly 8.5M rows before dedup (retail ~5.7M, historic ~1.9M, fruit
+  ~0.7M, post ~0.23M): an estimate, not a measurement.
+- **Feature-shard wall clock and runner disk.** Each feature shard now runs four more
+  `tags-filter` / export / `ogr2ogr` passes, `curse_retail_shop` being a second full
+  `nwr/shop` export, and the stage-1 intermediate grows by about 1.9M historic objects plus
+  post offices and their references. The long pole was already marginal: `canada` took
+  220.9 min against a 240-min timeout once (§Phase 4) and 3 h 54 min just to download on
+  2026-12-04 (§Measured constants). `world-feature-shards.yml` wraps `build-shard.sh` in
+  `max_attempts=2` inside one 360-minute job, so a second in-job attempt after a long first
+  one cannot fit; `world-rebuild-retry.yml`, on fresh runners, is the real backstop.
+  `world-canary.yml` cannot measure `canada` as it stands: it runs the full pipeline
+  (feature layers and density) under a 90-minute timeout, without `--unlink-source`, and
+  by default picks the coarse shard closest to 1 GB. What it can do is run that default
+  shard twice, once at a32256f and once at this table, and compare the per-layer times
+  (each layer's `──` log line is timestamped) and the disk high-water mark; the ratio
+  extrapolates to `canada`, an estimate. Measuring `canada` itself needs the canary's
+  timeout raised for that one dispatch, or a one-shard feature-only run.
+- **R2 bytes** of the four layers.
+- **The client's ON budget.** With the pack on, a world that lists the four layers costs a
+  reader header and an R-tree walk per layer. That figure must be re-measured after the
+  rebuild, never added by arithmetic to the measured pack-off budget (~18 s, ~303 range
+  requests, ~14.7 MB), which stays true.
+- **No end-to-end run.** When the table landed, neither `make-test-world.py` /
+  `test-pipeline.mjs` (they need osmium and GDAL, which the machine that wrote it lacked)
+  nor an A/B on one small extract (`build.py` at a32256f, then the new tree, same tool
+  versions, comparing the 36 existing layers by manifest sha256 or `fgb-equal.sh`) had been
+  run. A fixed extract is the only place the byte identity of the existing layers can be
+  observed rather than argued, and until one of these runs the first real exercise of the
+  four layers through osmium and `ogr2ogr` is the production rebuild. What can run without
+  them does: `test-update.py` runs `export_layer` with osmium stubbed and checks the config
+  each of the four layers hands `osmium export`, so a lost `extra_tags` (which would fold
+  `curse_historic_structure`'s `where` to None in every shard and publish a planet-wide
+  `features: 0`) fails without GDAL. Before the scheduled rebuild, run `make-test-world.py`
+  and `test-pipeline.mjs` on a machine with osmium and GDAL, or the one-extract A/B above.
+
+**Before and after the next build.** Before it, the published world has 39 layers and none
+of the four: an ON run makes no new request, logs one warning per missing layer, answers
+Pomologist and Bargain Hunter from the `grocery` and `shop` counts with their old wording,
+and lists Post Office and Archaeologist as not measured. After it, the world has 43 layers,
+all eight Vol. 1 count curses are counted, and an ON run reads four more layers at an
+unmeasured cost. An OFF run is the same throughout.
 
 ## Baselines (kadro, `~/osm-builds/` — outside the Syncthing-synced tree; keep)
 

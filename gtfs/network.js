@@ -24,6 +24,7 @@
 
 import {
   DEFAULT_DEPARTURE,
+  EARTH_R_M,
   HALF_MILE_M,
   HEADWAY_WINDOW,
   MAP_SPOKE_RDP_M,
@@ -330,6 +331,250 @@ export function buildZones(feed, day, centres, radiusM, projLike, inPlay = null)
     });
   }
   return out;
+}
+
+// ── Expansion Pack Vol. 1: ground away from every stop ───────────────────────
+//
+// Hide-And-Seek-Ception is castable only while the seekers are well away from every
+// station. `stationClearance` measures how much of the border lies at least a given
+// distance from every stop in play, from the feed's own coordinates and no map data.
+// worker.js calls it only on a run with `opts.expansionVol1`; rules/audit.js turns the
+// result into that one row. Nothing here imports from rules/.
+
+/** Smallest grid cell side, metres. */
+export const CLEARANCE_MIN_CELL_M = 20;
+/** Most grid cells one measurement allocates: one byte each, so at most 4 MB. */
+export const CLEARANCE_MAX_CELLS = 4_000_000;
+/** Distance tests one measurement aims to stay near; it sets the stop-count term of the
+ *  cell side. */
+export const CLEARANCE_MAX_TESTS = 8_000_000;
+/** Taken off the cover radius as well as the half-diagonal, for float rounding. */
+const CLEARANCE_SLACK_M = 1;
+/** Metres per degree of latitude on haversineM's own sphere. */
+const CLEARANCE_M_PER_DEG = EARTH_R_M * Math.PI / 180;
+const CLEARANCE_RAD = Math.PI / 180;
+/** The drawn circle's own scale: gtfs/infer.js `s1CircleGeojson` draws a circle border as a
+ *  planar ellipse, 111,132 m per degree of latitude and 111,320 m times the cosine of the
+ *  centre's latitude (floored at 0.05) per degree of longitude, and the map shows that ring.
+ *  A circle border is measured as that ellipse, not as a haversine circle, which differs
+ *  from it by up to a few hundred metres on a large circle. Keep these equal to infer.js's. */
+const CLEARANCE_RING_M_PER_DEG_LAT = 111132;
+const CLEARANCE_RING_M_PER_DEG_LON = 111320;
+const CLEARANCE_RING_MIN_COS = 0.05;
+
+/** @param {*} v @returns {boolean} */
+const clearanceFinite = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * How much of the border lies at least `clearanceM` from every stop of `stopIds`,
+ * measured on a grid two ways: an exact test for "none", and an estimate of the share.
+ *
+ * The border as drawn: a `'circle'` border with a well-formed `circle` (lat, lon,
+ * radiusM) grids the bounding box of the ring the map draws for it, which is a planar
+ * ellipse in degrees (`CLEARANCE_RING_*`, infer.js `s1CircleGeojson`), not a haversine
+ * circle; anything else grids `border.bbox` (S, W, N, E). The cell side is whole metres,
+ * at least `CLEARANCE_MIN_CELL_M`, grown so the grid stays under `CLEARANCE_MAX_CELLS`
+ * cells and the distance tests near `CLEARANCE_MAX_TESTS`. Each cell takes the level of
+ * its nearest stop:
+ *
+ *   - **covered**: its centre is closer to some stop than `coverM`, `clearanceM` minus
+ *     the widest cell's half-diagonal and a metre of slack (never below 0), so by the
+ *     triangle inequality every point of it is within `clearanceM` of that stop. On a
+ *     grid so coarse that `coverM` is 0 no cell is covered, so the exact test can only
+ *     say "some point may";
+ *   - **near**: its centre is within `clearanceM` of a stop, but no stop covers all of it;
+ *   - **clear**: its centre is `clearanceM` or more from every stop.
+ *
+ * `openSqM`, the area of the cells that are not covered (for a circle, every cell whose
+ * centre is within the radius plus the cell's half-diagonal and a metre, both measured
+ * in the drawn ring's own plane: a superset of the cells meeting the ring, and so of
+ * the 96-gon inscribed in it), is the exact test: `0` means no point of the border lies
+ * `clearanceM` from every stop, and anything above it means some point may. On a circle
+ * the estimate's centre test uses that plane too. `clearShare` is the estimate the
+ * threshold and the printed figure use: the area of the clear cells over the area of
+ * the cells whose centre lies inside the border (all of them for a box), a centre
+ * test with no lean either way. A clear cell is never covered, so
+ * `clearSqM <= openSqM` and a zero `openSqM` always comes with a zero share; a share
+ * of `0` beside an `openSqM` above zero means any open ground is narrower than the
+ * grid. Distance, not walkable ground: water, motorways and private land all count as
+ * clear.
+ *
+ * Null, never a throw, when `border` is not an object, the box is not four finite
+ * numbers with S < N and W < E (no antimeridian support), `clearanceM` is not a
+ * positive number, or no stop of `stopIds` has finite coordinates (nothing to measure
+ * from). Stops that all lie more than `clearanceM` from the grid box are a measurement,
+ * not a null: every cell is clear, the share is 1 and `stops` is 0.
+ *
+ * Pure and deterministic: an integer grid anchored at the box's south-west corner,
+ * levels raised to the maximum over stops (so the order of `stopIds` is irrelevant),
+ * fixed-order float sums, and nothing in the result that depends on stop order. Stops
+ * with non-finite coordinates are skipped. Bounded: one `Uint8Array` of at most
+ * `CLEARANCE_MAX_CELLS` bytes plus O(stops), and one linear pass over the cells.
+ *
+ * @param {{stops: Object<string, {lat: number, lon: number}>}} feed
+ * @param {string[]} stopIds   the stops that count as stations (worker.js: the in-play
+ *   served stops, `inPlay ?? best.servedStopIds`)
+ * @param {Object} border      a `Border`: reads `kind`, `bbox`, `circle`
+ * @param {number} clearanceM  the distance, metres
+ * @returns {{clearanceM: number, area: 'box'|'circle', cellM: number, rows: number,
+ *   cols: number, cells: number, stops: number, coverM: number, clearShare: number,
+ *   clearSqM: number, openSqM: number, areaSqM: number}|null}  CONTRACT.md
+ *   `StationClearance`
+ */
+export function stationClearance(feed, stopIds, border, clearanceM) {
+  if (border === null || typeof border !== 'object') return null;
+  if (!clearanceFinite(clearanceM) || clearanceM <= 0) return null;
+  const stops = feed && feed.stops && typeof feed.stops === 'object' ? feed.stops : null;
+  if (stops === null || !stopIds) return null;
+  const MPD = CLEARANCE_M_PER_DEG;
+
+  // ── the grid box ──
+  let S;
+  let W;
+  let N;
+  let E;
+  /** @type {number[]|null} */ let circle = null;
+  // The drawn ring's metres per degree, for a circle border (unused for a box).
+  const ringLat = CLEARANCE_RING_M_PER_DEG_LAT;
+  let ringLon = CLEARANCE_RING_M_PER_DEG_LON;
+  const c = border.circle;
+  if (border.kind === 'circle' && Array.isArray(c) && c.length === 3
+    && c.every(clearanceFinite) && c[2] > 0) {
+    const [cLat, cLon, cR] = c;
+    ringLon = CLEARANCE_RING_M_PER_DEG_LON
+      * Math.max(CLEARANCE_RING_MIN_COS, Math.cos(cLat * CLEARANCE_RAD));
+    // A metre wider than the ring, for its 6 dp rounding (`coord` moves a vertex, and the
+    // centre the Border carries, by about 6 cm).
+    const reach = cR + CLEARANCE_SLACK_M;
+    S = cLat - reach / ringLat;
+    N = cLat + reach / ringLat;
+    W = cLon - reach / ringLon;
+    E = cLon + reach / ringLon;
+    circle = c;
+  } else {
+    const b = border.bbox;
+    if (!Array.isArray(b) || b.length !== 4 || !b.every(clearanceFinite)) return null;
+    [S, W, N, E] = b;
+  }
+  if (!(S < N) || !(W < E)) return null;
+
+  // ── 1. the stops near enough to the box to reach any of it ──
+  const marginLat = clearanceM / MPD;
+  const poleward = Math.min(89, Math.max(Math.abs(S), Math.abs(N)) + marginLat);
+  const marginLon = clearanceM / (MPD * Math.cos(poleward * CLEARANCE_RAD));
+  /** @type {number[]} flat lat, lon pairs */
+  const near = [];
+  let located = 0;
+  for (const sid of stopIds) {
+    const st = Object.prototype.hasOwnProperty.call(stops, sid) ? stops[sid] : null;
+    if (!st) continue;
+    const lat = st.lat;
+    const lon = st.lon;
+    if (!clearanceFinite(lat) || !clearanceFinite(lon)) continue;
+    located++;
+    if (lat < S - marginLat || lat > N + marginLat || lon < W - marginLon || lon > E + marginLon) {
+      continue;
+    }
+    near.push(lat, lon);
+  }
+  // No stop to measure from is not a measurement. Stops that are all too far from the
+  // box to reach it are: every cell comes out clear.
+  if (located === 0) return null;
+  const n = near.length / 2;
+
+  // ── 2. the cell side and the grid ──
+  const phiMid = (S + N) / 2;
+  const cosMid = Math.cos(phiMid * CLEARANCE_RAD);
+  const phiEq = S <= 0 && 0 <= N ? 0 : Math.min(Math.abs(S), Math.abs(N));
+  const areaEst = (N - S) * MPD * (E - W) * MPD * cosMid;
+  const cellM = Math.max(CLEARANCE_MIN_CELL_M,
+    Math.ceil(Math.sqrt(areaEst / CLEARANCE_MAX_CELLS)),
+    Math.ceil(2 * clearanceM * Math.sqrt(n / CLEARANCE_MAX_TESTS)));
+  const dLat = cellM / MPD;
+  const dLon = cellM / (MPD * cosMid);
+  const rows = Math.max(1, Math.ceil((N - S) / dLat));
+  const cols = Math.max(1, Math.ceil((E - W) / dLon));
+
+  // ── 3. the cover radius: the widest cell's half-diagonal off the distance ──
+  // A coarse grid only shrinks it, to 0 at worst (nothing covered, so never "none");
+  // the centre estimate does not depend on it.
+  const hM = 0.5 * Math.hypot(dLat * MPD, dLon * MPD * Math.cos(phiEq * CLEARANCE_RAD));
+  const coverM = Math.max(0, clearanceM - hM - CLEARANCE_SLACK_M);
+  // A cell's half-diagonal in the drawn ring's plane, where every cell is the same size.
+  const hRing = 0.5 * Math.hypot(dLat * ringLat, dLon * ringLon);
+
+  // ── 4. each cell's level, the maximum over stops: 2 covered, 1 near, 0 clear ──
+  const level = new Uint8Array(rows * cols);
+  const rowWin = clearanceM / MPD;
+  for (let k = 0; k < near.length; k += 2) {
+    const lat = near[k];
+    const lon = near[k + 1];
+    const r0 = Math.max(0, Math.floor((lat - rowWin - S) / dLat));
+    const r1 = Math.min(rows - 1, Math.floor((lat + rowWin - S) / dLat));
+    for (let r = r0; r <= r1; r++) {
+      const cellLat = S + (r + 0.5) * dLat;
+      // The poleward of the two latitudes, so the window can only be too wide.
+      const pole = Math.min(89.9, Math.max(Math.abs(lat), Math.abs(cellLat)));
+      const colWin = clearanceM / (MPD * Math.cos(pole * CLEARANCE_RAD));
+      const c0 = Math.max(0, Math.floor((lon - colWin - W) / dLon) - 1);
+      const c1 = Math.min(cols - 1, Math.floor((lon + colWin - W) / dLon) + 1);
+      for (let col = c0; col <= c1; col++) {
+        const i = r * cols + col;
+        if (level[i] === 2) continue;
+        const d = haversineM(lat, lon, cellLat, W + (col + 0.5) * dLon);
+        if (d < coverM) level[i] = 2;
+        else if (d < clearanceM) level[i] = 1;
+      }
+    }
+  }
+
+  // ── 5. areas, one row-major pass, cells clipped to the box ──
+  let areaSqM = 0;
+  let clearSqM = 0;
+  let openSqM = 0;
+  let cells = 0;
+  for (let r = 0; r < rows; r++) {
+    const lo = S + r * dLat;
+    const hi = Math.min(N, lo + dLat);
+    const band = Math.max(0, hi - lo) * MPD * MPD * Math.cos(((lo + hi) / 2) * CLEARANCE_RAD);
+    const cellLat = S + (r + 0.5) * dLat;
+    for (let col = 0; col < cols; col++) {
+      const west = W + col * dLon;
+      // A circle, in the drawn ring's plane: the estimate counts the cells whose centre
+      // is inside the ring; the exact test counts every cell that can meet it (centre
+      // within a half-diagonal more, and a metre for the ring's 6 dp rounding).
+      let inside = true;
+      if (circle !== null) {
+        const dc = Math.hypot((cellLat - circle[0]) * ringLat,
+          (west + 0.5 * dLon - circle[1]) * ringLon);
+        if (dc > circle[2] + hRing + CLEARANCE_SLACK_M) continue;
+        inside = dc <= circle[2];
+      }
+      const w = band * Math.max(0, Math.min(E, west + dLon) - west);
+      const v = level[r * cols + col];
+      if (v !== 2) openSqM += w;
+      if (!inside) continue;
+      cells++;
+      areaSqM += w;
+      if (v === 0) clearSqM += w;
+    }
+  }
+  if (!(areaSqM > 0)) return null;
+
+  return {
+    clearanceM,
+    area: circle !== null ? 'circle' : 'box',
+    cellM,
+    rows,
+    cols,
+    cells,
+    stops: n,
+    coverM,
+    clearShare: clearSqM / areaSqM,
+    clearSqM,
+    openSqM,
+    areaSqM,
+  };
 }
 
 // ── network metrics ──────────────────────────────────────────────────────────

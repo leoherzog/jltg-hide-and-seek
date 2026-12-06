@@ -771,9 +771,26 @@ export const EXPANSION_DISTANCE_GATES = Object.freeze({
  *  (interpretation vol1_distance_gates), separate from the thermometer's constant. */
 export const VOL1_GATE_RARE_SHARE = 0.7;
 
-/** Every non-null EXPANSION_CURSES predicateKey; audit.js asserts each has printed words. */
+// Hide-And-Seek-Ception's two printings of "this far from every station": 1,000 ft on the
+// imperial card and 300 m on the metric one. Community transcriptions agree and the official
+// product photo shows the metric card. The audit uses the shorter (VOL1_STATION_CLEARANCE_M).
+export const EXPANSION_STATION_CLEARANCE = Object.freeze({ ft: 1000, m: 300 });
+
+/** The shorter printing in metres (0.3048 is the exact international foot): 300. */
+export const VOL1_STATION_CLEARANCE_M = Math.min(EXPANSION_STATION_CLEARANCE.ft * 0.3048,
+  EXPANSION_STATION_CLEARANCE.m);
+
+/** A share of the border under this lying VOL1_STATION_CLEARANCE_M from every stop is
+ *  flagged, never removed. Our call (interpretation vol1_station_clearance), named like
+ *  VOL1_GATE_RARE_SHARE. */
+export const VOL1_CLEAR_GROUND_RARE_SHARE = 0.05;
+
+/** Every non-null EXPANSION_CURSES predicateKey; audit.js asserts each has printed words.
+ *  `grocery` and `shop` are not here: Pomologist and Bargain Hunter reach them only as the
+ *  fallback when the world has no fruit-source or retail-shop layer (osm/geodata.js). */
 const EXPANSION_PREDICATE_KEYS = Object.freeze(['animal_habitat', 'commercial_airport',
-  'distance_gate', 'grocery', 'museum', 'shop', 'water_or_coast']);
+  'distance_gate', 'fruit_source', 'historic_structure', 'museum', 'post_office', 'retail_shop',
+  'station_clearance', 'water_or_coast']);
 
 // Order: tier 2, tier 3, tier 4, alphabetical by id inside each.
 export const EXPANSION_CURSES = Object.freeze([
@@ -800,10 +817,11 @@ export const EXPANSION_CURSES = Object.freeze([
     'Both sides give away a unit of cash and need a passer-by to take it. Foot traffic is ' +
     'not measured here, and the money puts it on the no-spending switch.',
     '', { spending: true }),
-  CX('archaeologist', 'Curse of the Archaeologist', 3, null,
-    'Both sides need a structure whose age someone can source. Building ages are not in the ' +
-    'map files, so judge your own area.'),
-  CX('bargain_hunter', 'Curse of the Bargain Hunter', 3, 'shop',
+  CX('archaeologist', 'Curse of the Archaeologist', 3, 'historic_structure',
+    'Both sides need a structure whose age someone can source. Mapped historic structures ' +
+    'are the signal, but most old buildings carry no historic tag, so a zero does not prove ' +
+    'there is none and only flags it.'),
+  CX('bargain_hunter', 'Curse of the Bargain Hunter', 3, 'retail_shop',
     'Both sides need a written discount found in person. Shops are the signal, but a zero ' +
     'does not prove no written discount exists, so it only flags it.'),
   CX('curious_explorer', 'Curse of the Curious Explorer', 3, 'museum',
@@ -813,22 +831,24 @@ export const EXPANSION_CURSES = Object.freeze([
   CX('grass_toucher', 'Curse of the Grass-Toucher', 3, 'animal_habitat',
     'Both sides need ground well away from any named street. Nothing in the map files ' +
     'measures that, so green cover stands in; the count is a hint, never a verdict.'),
-  CX('hide_and_seek_ception', 'Curse of the Hide-And-Seek-Ception', 3, null,
+  CX('hide_and_seek_ception', 'Curse of the Hide-And-Seek-Ception', 3, 'station_clearance',
     'One seeker hides from the others, so it takes at least two, and it is castable only ' +
-    'while the seekers are well away from every station. Station spacing is not tested ' +
-    'against the card.',
+    'while the seekers are off transit and well away from every station. How much of the ' +
+    'border lies that far from every stop is the signal; water and private land count as ' +
+    'open ground, so it only flags.',
     '', { minSeekers: 2 }),
   CX('planespotter', 'Curse of the Planespotter', 3, 'commercial_airport',
     'Castable only while the seekers are within reach of a commercial airport, and that ' +
     'reach is wide enough to cross the border. An airport just outside the map still counts ' +
     'for the card, so a zero only flags it.'),
-  CX('pomologist', 'Curse of the Pomologist', 3, 'grocery',
-    'The seekers have to find the same kind of fruit. Grocery stores are the signal, and ' +
-    'nothing has to be bought.'),
-  CX('post_office', 'Curse of the Post Office', 3, null,
-    'Castable only while the seekers are near an open post office, and the next question ' +
-    'then goes by post, which costs postage. Post offices are not in the map files, so ' +
-    'check your map app.',
+  CX('pomologist', 'Curse of the Pomologist', 3, 'fruit_source',
+    'The seekers have to find the same kind of fruit. Places that sell fresh fruit are the ' +
+    'signal, and nothing has to be bought.'),
+  CX('post_office', 'Curse of the Post Office', 3, 'post_office',
+    'Castable only while the seekers are near a post office that is staying open, and the ' +
+    'next question then goes by post, which costs postage. Mapped post offices are the ' +
+    'signal; opening hours are not checked and one just past the border still pays the ' +
+    'cost, so a zero only flags it.',
     '', { spending: true }),
   CX('queue', 'Curse of the Queue', 3, null,
     'Both sides need a real line of people to stand in. Crowds are not mapped, so judge how ' +
@@ -1005,15 +1025,16 @@ export const EXPANSION_INTERPRETATIONS = Object.freeze([
           'card text: each row paraphrases the one condition that decides it.',
     data: Object.freeze({ curses: 50, officiallyClarified: 30, communityOnly: 20, addedCards: 80 }) },
   { id: 'vol1_tiers_are_our_call', lead: 'No official removals for Vol. 1',
-    affects: Object.freeze(['archaeologist', 'queue', 'quill', 'shrewd_critic',
+    affects: Object.freeze(['archaeologist', 'post_office', 'queue', 'quill', 'shrewd_critic',
       'every Expansion Pack Vol. 1 action']),
     text: 'The base rulebook names four curses to take out under stated conditions: no bridges, ' +
           'poor Street View coverage, or a game where nobody wants to spend money. Expansion Pack ' +
           'Vol. 1 has no such line for any curse, so no expansion curse is tier 1 and every ' +
           'take-it-out or flag on an expansion row is this page\'s judgement. A curse whose need is ' +
-          'real but unmapped (building ages, handwriting, queues, star ratings, post offices, ' +
-          'passers-by and cash) is listed as tier 3 with no count, never given an invented one. ' +
-          'Tier 3 also holds a row that is not geography, as the base game\'s Labyrinth is; ' +
+          'real but unmapped (handwriting, queues, star ratings, passers-by and cash) is listed as ' +
+          'tier 3 with no count, never given an invented one. Post Office and Archaeologist read ' +
+          'map layers that older map files do not carry; on those files they are listed the same ' +
+          'way. Tier 3 also holds a row that is not geography, as the base game\'s Labyrinth is; ' +
           'Anonymous Benefactor sits there so the no-spending switch can reach it.' },
   { id: 'vol1_distance_gates', lead: 'Casting distances against the map',
     affects: Object.freeze(['blind_wanderer', 'freewheeler', 'landline', 'plagued_word']),
@@ -1031,20 +1052,23 @@ export const EXPANSION_INTERPRETATIONS = Object.freeze([
     data: Object.freeze({ rareShare: VOL1_GATE_RARE_SHARE, zoneRadiiAllowed: 2,
       gates: EXPANSION_DISTANCE_GATES }) },
   { id: 'vol1_counts_warn_only', lead: 'Vol. 1 map counts only warn',
-    affects: Object.freeze(['bargain_hunter', 'curious_explorer', 'grass_toucher', 'planespotter',
-      'pomologist', 'seabird']),
-    text: 'Six Expansion Pack Vol. 1 curses read an OpenStreetMap count, and none is removed on a ' +
-          'zero, because none of those zeros proves the card uncastable. The rulebook states that ' +
+    affects: Object.freeze(['archaeologist', 'bargain_hunter', 'curious_explorer', 'grass_toucher',
+      'planespotter', 'pomologist', 'post_office', 'seabird']),
+    text: 'Eight Expansion Pack Vol. 1 curses read an OpenStreetMap count, and none is removed on ' +
+          'a zero, because none of those zeros proves the card uncastable. The rulebook states that ' +
           'places outside the map do not exist in its sections on answering questions; this page ' +
-          'does not stretch that to these casting costs, so a museum, an airport or water just ' +
-          'past the border can still pay one. This narrows the border rule for these six rows ' +
-          'only: base rows, Water Weight included, keep the stricter reading. Museums are counted ' +
-          'only when named, and a map app may call more places a museum. Seabird accepts any ' +
-          'natural or man-made water the map shows, which is wider than the count. Shops, ' +
-          'groceries and green cover are stand-ins for discounts, fruit and ground away from named ' +
-          'streets, not gates. The green-cover count is the base game\'s animal-habitat count, ' +
-          'which also takes in named water, so it can read above zero where no green space is ' +
-          'mapped.' },
+          'does not stretch that to these casting costs, so a museum, an airport, a post office or ' +
+          'water just past the border can still pay one. This narrows the border rule for these ' +
+          'eight rows only: base rows, Water Weight included, keep the stricter reading. Museums ' +
+          'are counted only when named, and a map app may call more places a museum; opening hours ' +
+          'are not checked for museums or post offices. Seabird accepts any natural or man-made ' +
+          'water the map shows, which is wider than the count. Shops selling goods, fruit sellers, ' +
+          'historic structures and green cover stand in for a discount, a fruit, a datable ' +
+          'structure and ground away from named streets; they are not gates. Map files built ' +
+          'before the shop and fruit-seller layers fall back to every shop and every grocery, and ' +
+          'on those files Post Office and Archaeologist have no count. The green-cover count is ' +
+          'the base game\'s animal-habitat count, which also takes in named water, so it can read ' +
+          'above zero where no green space is mapped.' },
   { id: 'vol1_spending_curses', lead: 'Two Vol. 1 curses cost money',
     affects: Object.freeze(['anonymous_benefactor', 'post_office']),
     text: 'Two Expansion Pack Vol. 1 curses cost money. Post Office makes the seekers pay postage, ' +
@@ -1059,6 +1083,25 @@ export const EXPANSION_INTERPRETATIONS = Object.freeze([
           'Hide-And-Seek-Ception, Mind Meld and Zipped Lip carry no such line, but each has one ' +
           'seeker act on or with another, so this page reads them the same way. Player count is not ' +
           'a property of the map, so none is removed: a house rule lists them instead.' },
+  { id: 'vol1_station_clearance', lead: 'Ground away from every station',
+    affects: Object.freeze(['hide_and_seek_ception']),
+    text: 'Hide-And-Seek-Ception can be cast only while the seekers are off transit and well away ' +
+          'from every station. Its two printings give 1,000 ft and 300 m, which are not the same ' +
+          'distance, so the shorter, 300 m, is used. Every stop this map serves in play counts as a ' +
+          'station: the stops hiding zones are drawn on. Stops left out of play are not counted, ' +
+          'which can only add open ground. The border, the box or the circle as drawn, is cut into ' +
+          'a grid. The row reads none only when every cell lies wholly within 300 m of one stop, so ' +
+          'that zero is exact; the share it prints counts the cells whose centre is 300 m or more ' +
+          'from every stop, an estimate rather than a bound. It reads distance, not ground: water, ' +
+          'motorways and private land all count as open, and the reading assumes the seekers stay ' +
+          'inside the border. On a border this page infers, the box or circle reaches one ' +
+          'hiding-zone radius past the outermost stops, and at the rulebook\'s radii that is more ' +
+          'than 300 m, so the strip along its edge is far from every stop by construction and none ' +
+          'can be read only on a border you draw. The row is flagged when no ground qualifies or ' +
+          'the share is under 0.05, and the curse is never removed. That threshold is our call, ' +
+          'not a rule.',
+    data: Object.freeze({ clearanceM: VOL1_STATION_CLEARANCE_M,
+      printings: EXPANSION_STATION_CLEARANCE, rareShare: VOL1_CLEAR_GROUND_RARE_SHARE }) },
   { id: 'vol1_unsettled_costs', lead: 'Three Vol. 1 costs are unsettled',
     affects: Object.freeze(['express_route', 'five_minute_king', 'untethered_spirit']),
     text: 'Three Expansion Pack Vol. 1 casting costs are not settled. Express Route: the two ' +
@@ -1143,6 +1186,18 @@ const VOL1_HOUSE_RULE_IDS = Object.freeze(['hand_limit', 'no_spending_toggle',
     'a Vol. 1 distance gate needs three positive values per unit');
   }
   assert(VOL1_GATE_RARE_SHARE > 0 && VOL1_GATE_RARE_SHARE < 1, 'VOL1_GATE_RARE_SHARE out of range');
+  // ── Hide-And-Seek-Ception's station clearance ──
+  const SC = EXPANSION_STATION_CLEARANCE;
+  assert(Object.isFrozen(SC) && same(Object.keys(SC), ['ft', 'm'])
+    && [SC.ft, SC.m].every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0),
+  'EXPANSION_STATION_CLEARANCE needs two positive printings, frozen');
+  assert(VOL1_STATION_CLEARANCE_M === Math.min(SC.ft * 0.3048, SC.m)
+    && VOL1_STATION_CLEARANCE_M === 300,
+  'VOL1_STATION_CLEARANCE_M is not the shorter printing in metres');
+  assert(VOL1_CLEAR_GROUND_RARE_SHARE > 0 && VOL1_CLEAR_GROUND_RARE_SHARE < 1,
+    'VOL1_CLEAR_GROUND_RARE_SHARE out of range');
+  assert(same(sortedIds(EXPANSION_CURSES.filter((c) => c.predicateKey === 'station_clearance')),
+    ['hide_and_seek_ception']), 'only Hide-And-Seek-Ception reads the station clearance');
 
   // ── the deck's own arithmetic ──
   const D = EXPANSION_DECK;
@@ -1192,6 +1247,7 @@ const VOL1_HOUSE_RULE_IDS = Object.freeze(['hand_limit', 'no_spending_toggle',
       D.added.total]],
     ['vol1_full_pool', [D.added.total, D.base.total, D.pool.total, D.twinCurseIds.length]],
     ['vol1_distance_gates', [VOL1_GATE_RARE_SHARE]],
+    ['vol1_station_clearance', [VOL1_CLEAR_GROUND_RARE_SHARE, VOL1_STATION_CLEARANCE_M, '1,000']],
   ]) {
     for (const v of values) {
       assert(textOf(id).includes(String(v)), `interpretation ${id} no longer quotes ${v}`);
