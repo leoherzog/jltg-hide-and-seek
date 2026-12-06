@@ -37,8 +37,8 @@ import {
   S4_HEADWAY_BINS, s4DayByKey as dayByKey,
 } from './render/map.js';
 import {
-  renderQuestions, renderCurses, renderProvenance, renderFooter, initDeckTables,
-  setDeckPageSize, S4_STATUS_TAG, S4_STATUS_COUNT,
+  renderQuestions, renderCurses, renderExpansionRerun, renderProvenance, renderFooter,
+  initDeckTables, setDeckPageSize, S4_STATUS_TAG, S4_STATUS_COUNT,
 } from './render/deck.js';
 // S5 — the hider's guide. Not a section and not in `SECTIONS`:
 // the fragment `#strategy` is the only door (see `applyRoute`).
@@ -105,6 +105,9 @@ const DEFAULT_OPTIONS = Object.freeze({
   boardSlackS: BOARD_SLACK_S,
   offline: false,
   refresh: false,
+  // Expansion Pack Vol. 1's curses and cards. False (or absent) is the base game, and
+  // must reproduce the base-game report exactly, `report.opts` aside (CONTRACT §(c)).
+  expansionVol1: false,
 });
 
 /**
@@ -135,12 +138,32 @@ const SECTIONS = [
   { id: 'transit', needs: 'days', redo: ['network', 'score'], render: (r) => renderTransitReality(r) },
   { id: 'verdict', needs: 'score', redo: [], render: (r) => renderVerdict(r) },
   { id: 'questions', needs: 'rules', redo: ['score'], render: (r) => renderQuestions(r) },
-  { id: 'curses', needs: 'rules', redo: ['score'], render: (r) => renderCurses(r) },
+  // The Expansion Pack Vol. 1 re-run line is a separate helper appended here, not part
+  // of `renderCurses`, so §08's own string is untouched by it. An empty §08 stays empty
+  // (the helper returns '' then too). The block goes in as the LAST CHILD of
+  // `section#curses`, not after it: one top-level element keeps `section#curses` the
+  // mount root that carries `data-section`, as it was before the pack existed.
+  { id: 'curses', needs: 'rules', redo: ['score'], render: (r) => {
+    const html = renderCurses(r);
+    return html ? appendInsideRoot(html, renderExpansionRerun(r)) : '';
+  } },
   { id: 'trace', needs: 'score', redo: [], render: (r) => renderScoreTrace(r) },
   { id: 'sources', needs: 'provenance', redo: [], render: (r) => renderProvenance(r) },
   // Chrome, like the hero: its figures are corrected by every stage that changes one.
   { id: 'footer', needs: 'feed', redo: ['network', 'rules', 'score', 'provenance'], render: (r) => renderFooter(r) },
 ];
+
+/**
+ * Put `extra` inside a section renderer's single root, as its last child. Markup that
+ * does not end in `</section>` gets it appended after instead, so nothing is ever lost.
+ * @param {string} html @param {string} extra @returns {string}
+ */
+function appendInsideRoot(html, extra) {
+  const close = '</section>';
+  if (!extra) return html;
+  if (!html.endsWith(close)) return html + extra;
+  return `${html.slice(0, -close.length)}${extra}${close}`;
+}
 
 /**
  * The eight numbered sections, in page order. `hero` and the `glance` rail are
@@ -250,6 +273,7 @@ const DEGRADE_AFFECTS = {
   merge_short_overlap: ['Service days'],
   merge_mixed_tz: ['Departure times'],
   audit_failed: ['Questions', 'Curses'],
+  expansion_audit_failed: ['Expansion curses'],
   score_failed: ['Verdict', 'Score trace'],
   provenance_failed: ['Sources'],
 };
@@ -494,6 +518,16 @@ export function boot() {
     if (!button || button.disabled || button.hasAttribute('disabled')) return;
     event.preventDefault();
     rerunWithSuggestion();
+  });
+  // `#expansion-rerun` (§08's "Re-run with/without Expansion Pack Vol. 1") lives in a
+  // re-mounted section string too, and writes the same handoff, so it is delegated
+  // the same way and for the same reason.
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    const button = target && target.closest ? target.closest('#expansion-rerun') : null;
+    if (!button || button.disabled || button.hasAttribute('disabled')) return;
+    event.preventDefault();
+    rerunWithExpansion();
   });
   // A URL and a file together is an error, so choosing a file clears the URL box.
   // `change` fires for a dialog pick, a drop and the remove control, so the re-sync
@@ -949,6 +983,10 @@ function readOptions(form) {
   if (typeof offline === 'boolean') options.offline = offline;
   const refresh = readControl(form, 'refresh');
   if (typeof refresh === 'boolean') options.refresh = refresh;
+  // The landing panel's `#opt-expansion`, outside Advanced. A missing control keeps
+  // the default, which is the base game.
+  const expansionVol1 = readControl(form, 'expansionVol1');
+  if (typeof expansionVol1 === 'boolean') options.expansionVol1 = expansionVol1;
 
   return { options, errors };
 }
@@ -1260,7 +1298,8 @@ function startRun(sources, options, source) {
  * the reload, which is why §05's button is disabled then), the same `Options` with
  * the suggested box in `borderBbox`, `borderShape` forced to `bbox`, `sizeOverride`
  * cleared so the second run measures the in-border game itself, and `borderSource:
- * 'suggestion'`. `note` feeds the second run's `#run-history` chip.
+ * 'suggestion'`. `expansionVol1` rides along unchanged: the border moves, the deck does
+ * not. `note` feeds the second run's `#run-history` chip.
  *
  * If storage refuses, the box goes to the clipboard with a sentence saying where to
  * paste it.
@@ -1304,6 +1343,59 @@ function rerunWithSuggestion() {
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(line).catch(() => { /* §05's suggested box still prints the numbers */ });
+    }
+    return;
+  }
+  resetToLanding();
+}
+
+/**
+ * §08's "Re-run with Expansion Pack Vol. 1" / "Re-run without it": the same handoff
+ * as `rerunWithSuggestion`, through the same key, with `expansionVol1` flipped and
+ * every other option kept verbatim. Unlike the border re-run nothing is reset:
+ * `sizeOverride`, `borderBbox`, `borderShape` and `borderSource` describe the map,
+ * which this re-run does not change, so the second run differs in the deck alone.
+ * The note is the border re-run's plus `prevExpansionVol1`, the flag the first run had.
+ *
+ * A `File` source cannot survive the reload, which is why the button is disabled
+ * then. If storage refuses, `#expansion-note` says what to do by hand; there is
+ * nothing to copy, so there is no clipboard path.
+ */
+function rerunWithExpansion() {
+  const run = state.run;
+  if (!run.sources || !run.options) return;
+  if (run.sources.some((ref) => ref.kind === 'file')) return;
+  const prev = (run.note && run.note.run) || 1;
+  const on = run.options.expansionVol1 === true;
+  const handoff = {
+    v: RERUN_VERSION,
+    sources: run.sources.map(portableSourceRef),
+    options: { ...run.options, expansionVol1: !on },
+    note: {
+      prevSize: state.report.size ? String(state.report.size.name) : null,
+      prevBorderSource: run.options.borderSource || null,
+      run: prev + 1,
+      prevRun: prev,
+      // Only this writer sets it: it marks a deck re-run, so `#run-history` can say the
+      // deck changed and the border did not.
+      prevExpansionVol1: on,
+    },
+  };
+  try {
+    sessionStorage.setItem(RERUN_KEY, JSON.stringify(handoff));
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[app] could not store the re-run handoff', err);
+    const note = $id('expansion-note');
+    if (note) {
+      note.textContent = on
+        ? 'This browser won’t carry the run across a reload. Press Reset, leave “Play with '
+          + 'Expansion Pack Vol. 1” off and pick the same feeds again.'
+        : 'This browser won’t carry the run across a reload. Press Reset, turn on “Play with '
+          + 'Expansion Pack Vol. 1” and pick the same feeds again.';
+      // `#expansion-note` is `role="status"` and `tabindex="-1"`, as `#suggest-note` is,
+      // so a keyboard reader lands on the explanation instead of the inert button.
+      try { note.focus({ preventScroll: true }); } catch { /* not focusable here */ }
     }
     return;
   }
@@ -1447,6 +1539,9 @@ function validateRerunHandoff(h) {
       run: Number.isInteger(run) && run >= 2 ? run : 2,
       prevRun: Number.isInteger(Number(note.prevRun)) && Number(note.prevRun) >= 1
         ? Number(note.prevRun) : (Number.isInteger(run) && run >= 2 ? run - 1 : 1),
+      // Absent on a border re-run, whose chips are then exactly what they always were.
+      ...(typeof note.prevExpansionVol1 === 'boolean'
+        ? { prevExpansionVol1: note.prevExpansionVol1 } : {}),
     },
   };
 }
@@ -1508,7 +1603,9 @@ function normaliseRerunOptions(raw) {
     return true;
   };
   const positive = (v) => Number.isFinite(v) && v > 0;
-  if (!bool('offline') || !bool('refresh')) return null;
+  // `expansionVol1` too, or "Re-run with this border", the §08 pack re-run and the
+  // `#strategy` restore would all silently fall back to the base game.
+  if (!bool('offline') || !bool('refresh') || !bool('expansionVol1')) return null;
   if (!nullable('asOf', (v) => typeof v === 'string' && /^\d{8}$/.test(v))) return null;
   if (!nullable('sizeOverride', (v) => ['small', 'medium', 'large'].includes(v))) return null;
   if (!nullable('zoneRadiusM', positive) || !nullable('hidingPeriodMin', positive)) return null;
@@ -1569,11 +1666,27 @@ function runHistoryHtml(handoff) {
     : handoff.options.borderSource === 'landing' ? 'Your border' : 'Inferred border';
   const prevBorder = note.prevBorderSource === 'suggestion' ? 'suggested border'
     : note.prevBorderSource === 'landing' ? 'your own border' : 'inferred border';
+  // A deck re-run (§08's button) changed the pack and kept the border, so the brand
+  // colour, which marks what is new on this run, moves from the border chip to the deck
+  // chip. A border re-run carries no `prevExpansionVol1` and renders as it always did.
+  const packNow = handoff.options.expansionVol1 === true;
+  const deckRerun = typeof note.prevExpansionVol1 === 'boolean'
+    && note.prevExpansionVol1 !== packNow;
+  const prevDeck = !deckRerun ? '' : note.prevExpansionVol1 ? 'with Vol. 1' : 'base deck';
+  let deckChip = packNow ? chip('With Expansion Pack Vol. 1', 'layer-group') : '';
+  if (deckRerun) {
+    deckChip = chip(packNow ? 'With Expansion Pack Vol. 1' : 'Without Expansion Pack Vol. 1',
+      'layer-group', { variant: 'brand' });
+  }
   return join(
     waBadge(`Run ${num(note.run || 2)}`),
-    chip(from, 'draw-polygon', { variant: 'brand', title: line || null }),
-    chip([`Run ${num(note.prevRun || 1)}`, prevBorder, note.prevSize ? capWord(note.prevSize) : '']
-      .filter(Boolean).join(' · '), 'clock-rotate-left', { appearance: 'outlined', dataBefore: true }),
+    chip(from, 'draw-polygon', { variant: deckRerun ? 'neutral' : 'brand', title: line || null }),
+    chip([`Run ${num(note.prevRun || 1)}`, prevBorder, note.prevSize ? capWord(note.prevSize) : '',
+      prevDeck].filter(Boolean).join(' · '), 'clock-rotate-left',
+    { appearance: 'outlined', dataBefore: true }),
+    // A border re-run says so only WITH the pack: with the flag off it renders exactly
+    // the three chips above.
+    deckChip,
   );
 }
 
@@ -3062,12 +3175,25 @@ function questionsPayload(report) {
   };
 }
 
+/**
+ * Expansion-row fields, in this order, copied only onto rows that carry them. Base
+ * rows carry none, so a base-game run's `#curses-data` is byte-identical to before
+ * the pack existed.
+ */
+const CURSE_PACK_FIELDS = Object.freeze(['pack', 'spending', 'unmeasured', 'unsettled']);
+
 function cursesPayload(report) {
   return {
-    curses: (report.curses || []).map((c) => ({
-      id: c.id, name: c.name, tier: c.tier, action: c.action,
-      predicate: c.predicate, count: c.count, why: c.why,
-    })),
+    curses: (report.curses || []).map((c) => {
+      const row = {
+        id: c.id, name: c.name, tier: c.tier, action: c.action,
+        predicate: c.predicate, count: c.count, why: c.why,
+      };
+      for (const key of CURSE_PACK_FIELDS) {
+        if (c[key] !== undefined) row[key] = c[key];
+      }
+      return row;
+    }),
   };
 }
 

@@ -391,6 +391,53 @@ export const CURSE_PREDICATE_MAP = Object.freeze([
   Object.freeze(['bird_guide', 'animal_habitat']),
 ]);
 
+// ── Expansion Pack Vol. 1: gated curse predicates ─────────────────────────────
+//
+// Read ONLY when `collectGeodata`'s `opts.expansionVol1` is true, which it threads into
+// `curseCounts` as `hooks.expansionVol1`. With the flag false or absent nothing below is
+// consulted: `geo.curseCounts`, the `curse-audit` provenance row, the log and the request
+// stream are exactly the base game's.
+//
+// Every source is already in `raw` or `geo.counts` on a base run, so these tables cost
+// ZERO new requests. They add no GEO_CATEGORIES entry, no world layer and no density
+// wiring, and none of the base curse tables above gains a row. Every expansion count is a
+// warn-only signal: `rules/audit.js` never removes a Vol. 1 curse on an OSM zero.
+
+// Vol. 1 predicates that are exactly a category already fetched (`geo.counts[key]`).
+export const EXPANSION_CURSE_FROM_CATEGORY = Object.freeze(['commercial_airport', 'museum']);
+
+// Vol. 1 predicates that are a sum of two sources already in hand:
+// [predicate, rawKey, countsKey]. Answered ONLY when `raw[rawKey]` AND
+// `geo.counts[countsKey]` are both present; with either term missing the predicate stays
+// absent, which `rules/audit.js` reads as null. Absent is not zero.
+export const EXPANSION_CURSE_SUMS = Object.freeze([
+  Object.freeze(['water_or_coast', 'water', 'coastline']),
+]);
+
+// Vol. 1 curse id → predicate. `shop`, `grocery` and `animal_habitat` are base predicates
+// already in `raw`. Sorted by id.
+export const EXPANSION_CURSE_PREDICATE_MAP = Object.freeze([
+  Object.freeze(['bargain_hunter', 'shop']),
+  Object.freeze(['curious_explorer', 'museum']),
+  Object.freeze(['grass_toucher', 'animal_habitat']),
+  Object.freeze(['planespotter', 'commercial_airport']),
+  Object.freeze(['pomologist', 'grocery']),
+  Object.freeze(['seabird', 'water_or_coast']),
+]);
+
+// Selectors for the NEW predicate keys only, built from the tables that supply the counts
+// so they cannot drift: a category's own selector, and the base `water` curse selector
+// followed by the `coastline` category's. Appended to the `curse-audit` provenance row
+// only when the flag is on. A renamed category throws here, at import, not mid-run.
+const expansionCategorySelector = (key) => GEO_CATEGORIES.find((c) => c.key === key).selector;
+export const EXPANSION_CURSE_PREDICATE_SELECTORS = Object.freeze([
+  Object.freeze(['commercial_airport', expansionCategorySelector('commercial_airport')]),
+  Object.freeze(['museum', expansionCategorySelector('museum')]),
+  Object.freeze(['water_or_coast',
+    CURSE_PREDICATE_SELECTORS.find(([k]) => k === 'water')[1]
+    + expansionCategorySelector('coastline')]),
+]);
+
 // ── cuisine → ISO-3166-1 alpha-2 ──────────────────────────────────────────────
 // Adjective tokens ONLY. Dishes and super-national regions are rejected and the
 // rejected tokens reported so a player can override.
@@ -1266,6 +1313,10 @@ async function curseLayerCount(world, layer, terms, bbox, log, predicate) {
  * Returns `curseId → count`. Removal is `count === 0` for the hard tier; the warn
  * tier is reported with its count and never auto-removed. Unguided Tourist and
  * U-Turn are not OSM and must not be invented here.
+ *
+ * `hooks.expansionVol1 === true` (and nothing looser) also answers the Expansion Pack
+ * Vol. 1 rows of `EXPANSION_CURSE_PREDICATE_MAP` from data already in hand; any other
+ * value leaves the result exactly the base game's.
  */
 export async function curseCounts(world, bbox, geo, hooks = {}) {
   const progress = hooks.progress || new Progress(null, 0);
@@ -1310,6 +1361,37 @@ export async function curseCounts(world, bbox, geo, hooks = {}) {
   for (const [curseId, predicate] of Array.from(CURSE_PREDICATE_MAP)
     .sort((a, b) => cmpStr(a[0], b[0]) || cmpStr(a[1], b[1]))) {
     if (Object.prototype.hasOwnProperty.call(raw, predicate)) counts[curseId] = raw[predicate];
+  }
+  // Expansion Pack Vol. 1, behind its own gate: with the flag off this block is never
+  // entered and the key set above is the base game's. Everything is read from `raw` and
+  // `geo.counts` already in memory, so it makes no request. A throw here costs only the
+  // expansion counts (they stay absent, so the audit warns), never a base one, and the
+  // rows land all together or not at all.
+  if (hooks.expansionVol1 === true) {
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    try {
+      /** @type {Object<string, number>} */
+      const vol1Raw = {};
+      for (const predicate of EXPANSION_CURSE_FROM_CATEGORY) {
+        if (has(geo.counts, predicate)) vol1Raw[predicate] = geo.counts[predicate];
+      }
+      for (const [predicate, rawKey, countsKey] of EXPANSION_CURSE_SUMS) {
+        // Both terms or nothing: one missing term must not read as a measured total.
+        if (has(raw, rawKey) && has(geo.counts, countsKey)) {
+          vol1Raw[predicate] = raw[rawKey] + geo.counts[countsKey];
+        }
+      }
+      /** @type {Array<[string, number]>} */
+      const vol1 = [];
+      for (const [curseId, predicate] of Array.from(EXPANSION_CURSE_PREDICATE_MAP)
+        .sort((a, b) => cmpStr(a[0], b[0]) || cmpStr(a[1], b[1]))) {
+        if (has(vol1Raw, predicate)) vol1.push([curseId, vol1Raw[predicate]]);
+        else if (has(raw, predicate)) vol1.push([curseId, raw[predicate]]);
+      }
+      for (const [curseId, count] of vol1) counts[curseId] = count;
+    } catch (exc) {
+      log('warn', `Expansion Pack Vol. 1 curse predicates failed: ${exc}`);
+    }
   }
   // Distant Cuisine: restaurants serving a single identifiable foreign country's cuisine.
   if (Object.prototype.hasOwnProperty.call(geo.pois, 'restaurant')) {
@@ -1773,7 +1855,9 @@ const OSM_COVERAGE = Object.freeze({
  * resolution → curse predicates → cuisines → legal spots. If not one layer can be
  * read, the CALLER returns `emptyGeoData(...)`; every consumer degrades, never crashes.
  *
- * @param {Object} opts Options
+ * @param {Object} opts Options. Only `opts.expansionVol1` is read here: when truthy, the
+ *        Expansion Pack Vol. 1 curse predicates join `curseCounts` and the `curse-audit`
+ *        provenance row (no new request). False or absent is the base game, unchanged.
  * @param {Object} border Border
  * @param {Array<Object>} zones
  * @param {Projection} proj
@@ -2052,10 +2136,16 @@ export async function collectGeodata(world, opts, border, zones, proj, radiusM, 
   const restaurants = pois.restaurant || [];
   const { perCountry, qualifying, tagged, total, rejected } = cuisineDetail(restaurants, host);
   geo.cuisines = perCountry;
-  geo.curseCounts = await curseCounts(world, bbox, geo, { progress, log });
+  // Expansion Pack Vol. 1 is the one option this function reads. Off, the curse counts
+  // and the `curse-audit` row below are the base game's to the byte.
+  const vol1 = Boolean(opts && opts.expansionVol1);
+  geo.curseCounts = await curseCounts(world, bbox, geo, { progress, log, expansionVol1: vol1 });
+  const curseSelectors = vol1
+    ? CURSE_PREDICATE_SELECTORS.concat(EXPANSION_CURSE_PREDICATE_SELECTORS)
+    : CURSE_PREDICATE_SELECTORS;
   queries.push({
     key: 'curse-audit',
-    selector: CURSE_PREDICATE_SELECTORS
+    selector: curseSelectors
       .map(([k, sel]) => `${k}: ${ovSub(sel, bbox)}`).join('; '),
     bbox: Array.from(bbox),
     count: Object.keys(geo.curseCounts).length,

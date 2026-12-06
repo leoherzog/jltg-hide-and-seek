@@ -18,7 +18,10 @@ import {
 import { bboxOf, bboxContains, Projection } from '../lib/geo.js';
 import { cacheBackend } from '../lib/cache.js';
 import { busiestDay } from '../gtfs/service.js';
-import { QUESTIONS, CURSES, INTERPRETATIONS } from './catalogue.js';
+import {
+  QUESTIONS, CURSES, INTERPRETATIONS,
+  EXPANSION_CURSES, EXPANSION_INTERPRETATIONS, EXPANSION_DECK,
+} from './catalogue.js';
 import {
   globalQuestionOrder, s3JointBlockShare, s3ReferenceSeeker, s3Answer, s3Join,
 } from './audit.js';
@@ -1456,6 +1459,28 @@ const REC_METRIC_IDS = Object.freeze({
   reachability_brief: Object.freeze(['A2']),
 });
 
+/** A curse's name as a house rule lists it: without the "Curse of (the)" prefix. */
+function shortCurseName(name) {
+  return String(name).replace(/^Curse of (the )?/, '');
+}
+
+/** Expansion Pack Vol. 1 curse ids that do nothing with a single seeker (catalogue data). */
+const VOL1_TWO_SEEKER_IDS = Object.freeze(
+  EXPANSION_CURSES.filter((c) => c.minSeekers === 2).map((c) => c.id),
+);
+
+/**
+ * `vol1_unsettled_cards`' one sentence per card, keyed by curse id. Each says what is
+ * unclear about the cost and quotes none of it.
+ */
+const VOL1_UNSETTLED_SENTENCE = Object.freeze({
+  express_route: 'This page\'s sources disagree on what Express Route costs above a Small '
+    + 'game, so go by your own card.',
+  five_minute_king: '5-Minute King\'s cost names five-minute time bonuses without saying what '
+    + 'that means outside a Large game.',
+  untethered_spirit: 'Untethered Spirit\'s cost is transcribed without an explanation.',
+});
+
 /** One always-visible chip on a house rule; `text` is already formatted. */
 function fact(text, icon, variant = 'neutral', fill = null) {
   return { text, icon, variant, fill };
@@ -1465,7 +1490,8 @@ function fact(text, icon, variant = 'neutral', fill = null) {
  * Fire the house rules whose preconditions hold, in fixed priority order.
  * `safety_exclusions` always fires: the rulebook refuses to automate that polygon.
  *
- * @param {Object} reportParts `{metrics, fitness, size, hub, border, curses, questions, feed}`
+ * @param {Object} reportParts `{metrics, fitness, size, hub, border, curses, questions, feed,
+ *   expansionVol1}`. With `expansionVol1` falsy or absent every rule is the base game's.
  * @returns {Object[]} `Recommendation[]`
  */
 export function deriveRecommendations(reportParts) {
@@ -1477,6 +1503,8 @@ export function deriveRecommendations(reportParts) {
   const curses = get(reportParts, 'curses') || [];
   const questions = get(reportParts, 'questions') || [];
   const feed = nullish(get(reportParts, 'feed'));
+  // Expansion Pack Vol. 1: every ON-only rule and ON variant below is gated on this.
+  const vol1 = Boolean(get(reportParts, 'expansionVol1'));
 
   const perDay = get(metrics, 'perDay') || {};
   const bestKey = get(metrics, 'bestDay') || '';
@@ -1676,7 +1704,36 @@ export function deriveRecommendations(reportParts) {
   // 'player-choice' on an assumed-schedule run and must not switch it on.
   const choices = curses.filter((c) => c.action === 'player-choice'
     && (c.id === 'egg_partner' || c.id === 'impressionable_consumer'));
-  if (choices.length) {
+  // Vol. 1 curses that cost money and are still in the deck, read off the audit rows'
+  // `spending` flag (never an id list). Empty when the flag is off or its audit failed.
+  const packSpending = vol1
+    ? curses.filter((c) => c.pack === 'vol1' && c.spending === true && c.action !== 'remove')
+      .sort((a, b) => cmpStr(a.id, b.id))
+    : [];
+  if (packSpending.length) {
+    const names = s3Join(packSpending.map((c) => shortCurseName(c.name)));
+    add('no_spending_toggle', 46,
+      'Decide as a group whether anyone has to spend money during the game. Egg Partner, '
+      + 'Impressionable Consumer and Lemon Phylactery all require a purchase; the rulebook '
+      + 'flags the first two and is silent about the third, which is an inconsistency. From '
+      + `Expansion Pack Vol. 1, ${names}`
+      + `${packSpending.length === 1 ? ' also costs money' : ' also cost money'}, and the pack `
+      + 'does not say so. Treat them all as one switch.',
+      'rules.md ambiguity spending_curse_inconsistency; Expansion Pack Vol. 1 curses marked '
+      + 'spending (our call, interpretation vol1_spending_curses)', false, {
+        lead: 'Agree whether anyone spends money',
+        detail: 'The three base curses require a purchase; the rulebook flags the first two '
+          + 'and is silent about the third. The expansion curses listed cost postage or a unit '
+          + 'of cash given away, and the pack flags neither. Treat them all as one switch.',
+        icon: 'coins',
+        basis: 'interp',
+        items: [
+          { id: 'egg_partner', label: 'Egg Partner' },
+          { id: 'impressionable_consumer', label: 'Impressionable Consumer' },
+          { id: 'lemon_phylactery', label: 'Lemon Phylactery' },
+        ].concat(packSpending.map((c) => ({ id: c.id, label: shortCurseName(c.name) }))),
+      });
+  } else if (choices.length) {
     add('no_spending_toggle', 46,
       'Decide as a group whether anyone has to spend money during the game. Egg Partner, '
       + 'Impressionable Consumer and Lemon Phylactery all require a purchase; the rulebook '
@@ -1694,6 +1751,89 @@ export function deriveRecommendations(reportParts) {
           { id: 'lemon_phylactery', label: 'Lemon Phylactery' },
         ],
       });
+  }
+
+  // 7b · Expansion Pack Vol. 1's deck (ON only)
+  if (vol1) {
+    // The page cannot see the player count, so this is conditional advice, never a removal.
+    const twoSeeker = curses.filter((c) => c.pack === 'vol1'
+      && VOL1_TWO_SEEKER_IDS.includes(c.id) && c.action !== 'remove')
+      .sort((a, b) => cmpStr(a.id, b.id));
+    if (twoSeeker.length) {
+      const n = twoSeeker.length;
+      const names = s3Join(twoSeeker.map((c) => shortCurseName(c.name)));
+      add('vol1_two_seekers', 47,
+        `With only one seeker, set ${num(n)} Expansion Pack Vol. 1 curse${n !== 1 ? 's' : ''} `
+        + `aside: ${names}. Each needs at least ${num(2)} seekers to do anything.`
+        + (twoSeeker.some((c) => c.id === 'passenger_princess')
+          ? ' The pack\'s rules say so for Passenger Princess; for the rest it is our reading '
+            + 'of what the card asks.'
+          : ' That is our reading of what each card asks.')
+        + ' This page cannot see how many people are playing, so it leaves them in.',
+        'Expansion Pack Vol. 1 reference rules (Passenger Princess); interpretation '
+        + 'vol1_two_seekers_reading', false, {
+          lead: 'Set these aside with one seeker',
+          detail: `Each needs at least ${num(2)} seekers. They are never removed by this page, `
+            + 'because player count is not a property of the map.',
+          icon: 'users',
+          basis: 'interp',
+          facts: [fact(`${num(n)} need ${num(2)}+ seekers`, 'users')],
+          items: twoSeeker.map((c) => ({ id: c.id, label: shortCurseName(c.name) })),
+        });
+    }
+
+    // Every number is EXPANSION_DECK's; nothing is added or divided here.
+    const deck = EXPANSION_DECK;
+    const twins = deck.twinCurseIds.length;
+    add('vol1_deck_mix', 48,
+      `Agree how to build the deck before you shuffle. All ${num(deck.added.total)} Expansion `
+      + `Pack Vol. 1 cards on top of the ${num(deck.base.total)}-card base deck make `
+      + `${num(deck.pool.total)} cards, ${num(deck.pool.curse)} of them curses before any `
+      + `removals: ${pct(deck.poolCurseShare, 0)} of the deck, against the `
+      + `${pct(deck.rulebookShare.curse, 0)} the rulebook suggests. The pack gives no mixing `
+      + 'procedure, so play the full pool or trim it toward the rulebook\'s mix together. '
+      + `${num(twins)} of its curses come as a mile card and a kilometre card; shuffle in only `
+      + 'one version of each, the one in your units.',
+      `EXPANSION_DECK: base ${num(deck.base.total)}, added ${num(deck.added.total)} (community `
+      + 'inventories); HIDING.md, Customizing Your Deck; interpretation vol1_full_pool', false, {
+        lead: 'Agree how to build the deck',
+        detail: 'The pack is sold as a deck-customising kit with no official mixing procedure. '
+          + 'The rulebook suggests about half time bonuses, a quarter powerups and a quarter '
+          + 'curses, adjustable to taste. Card counts by type are from community inventories, '
+          + 'not an official list.',
+        icon: 'layer-group',
+        basis: 'interp',
+        facts: [
+          fact(`${num(deck.pool.total)} cards in the full pool`, 'layer-group'),
+          fact(`${pct(deck.poolCurseShare, 0)} curses · rulebook `
+            + `${pct(deck.rulebookShare.curse, 0)}`, 'hand-sparkles', 'warning'),
+          fact(`${num(twins)} curses in two unit versions`, 'clone'),
+        ],
+      });
+
+    // `unsettled` is set by the audit (size-aware); no cost value is printed.
+    const unsettled = curses.filter((c) => c.pack === 'vol1' && c.action !== 'remove'
+      && c.unsettled === true).sort((a, b) => cmpStr(a.id, b.id));
+    if (unsettled.length) {
+      const n = unsettled.length;
+      const sentences = unsettled.map((c) => get(VOL1_UNSETTLED_SENTENCE, c.id))
+        .filter((t) => typeof t === 'string' && t);
+      add('vol1_unsettled_cards', 49,
+        `Settle ${num(n)} Expansion Pack Vol. 1 card${n !== 1 ? 's' : ''} before you shuffle: `
+        + `${s3Join(unsettled.map((c) => shortCurseName(c.name)))}. `
+        + `${sentences.join(' ')}${sentences.length ? ' ' : ''}`
+        + 'Agree a reading for each, or leave it out.',
+        'community card transcriptions; interpretation vol1_unsettled_costs', false, {
+          lead: 'Settle the unclear cards first',
+          detail: 'None of these readings is confirmed by an official source, and no verdict on '
+            + 'this page depends on them.',
+          icon: 'circle-question',
+          basis: 'interp',
+          facts: [fact(`${num(n)} card${n !== 1 ? 's' : ''} to agree`, 'circle-question',
+            'warning')],
+          items: unsettled.map((c) => ({ id: c.id, label: shortCurseName(c.name) })),
+        });
+    }
   }
 
   // 8 · when it ends
@@ -1778,21 +1918,52 @@ export function deriveRecommendations(reportParts) {
         fact(`Move ${mins(size.moveGrantMin)}`, 'person-running'),
       ],
     });
-  add('hand_limit', 61,
-    'Hand limit is 6, raised to 7 or 8 only by the Draw 1, Expand 1 powerup. Going over forces an immediate '
-    + 'play-or-discard, and time bonuses only count if you are still holding them at the end.',
-    'rulebook, hider deck', false, {
-      lead: `Cap the hand at ${num(6)} cards`,
-      detail: `Only the Draw 1, Expand 1 powerup raises the cap, one card per play, to ${num(8)} `
-        + 'at most. Going over the limit forces an immediate play-or-discard. Time bonuses count '
-        + 'only if you are still holding the card at the end.',
-      icon: 'hand',
-      basis: 'rulebook',
-      facts: [
-        fact('Draw 1, Expand 1 powerup', 'up-right-from-square'),
-        fact(`up to ${num(8)}`, 'hand'),
-      ],
-    });
+  if (vol1) {
+    // ON variant: reads only EXPANSION_DECK, so it holds even if the expansion audit failed.
+    const hand = EXPANSION_DECK.baseHand;
+    const expand2 = EXPANSION_DECK.powerups.find((p) => p.key === 'draw2_expand2').expandBy;
+    add('hand_limit', 61,
+      `Hand limit is ${num(hand.limit)}. Draw 1, Expand 1 raises it by ${num(hand.expandBy)} `
+      + 'per play, and Expansion Pack Vol. 1 adds Draw 2, Expand 2, which raises it by '
+      + `${num(expand2)}. By players' transcriptions of the cards, Open Mind, or a Sniper the `
+      + 'seekers fail, removes the limit altogether, so no fixed maximum is quoted. Going over '
+      + 'forces an immediate play-or-discard, and time bonuses, percentage ones included, only '
+      + 'count if you are still holding them at the end.',
+      'rulebook, hider deck; Expansion Pack Vol. 1 reference rules (Draw 2, Expand 2); card '
+      + 'transcriptions (Open Mind, Sniper); interpretation vol1_sources', false, {
+        lead: `Start the hand limit at ${num(hand.limit)} cards`,
+        detail: `Draw 1, Expand 1 adds ${num(hand.expandBy)} per play and the pack's Draw 2, `
+          + `Expand 2 adds ${num(expand2)}, each for the rest of the round. Open Mind, or a `
+          + 'failed Sniper, lifts the limit altogether, so no maximum is quoted; both effects '
+          + 'are known only from players\' transcriptions of the cards. Going over the limit '
+          + 'forces an immediate play-or-discard. Time bonuses count only if you are still '
+          + 'holding the card at the end.',
+        icon: 'hand',
+        // 'interp', not 'rulebook': the no-maximum claim rests on transcription-only effects.
+        basis: 'interp',
+        facts: [
+          fact(`Draw 1, Expand 1 · +${num(hand.expandBy)}`, 'up-right-from-square'),
+          fact(`Draw 2, Expand 2 · +${num(expand2)}`, 'up-right-from-square'),
+          fact('no fixed maximum', 'hand', 'warning'),
+        ],
+      });
+  } else {
+    add('hand_limit', 61,
+      'Hand limit is 6, raised to 7 or 8 only by the Draw 1, Expand 1 powerup. Going over forces an immediate '
+      + 'play-or-discard, and time bonuses only count if you are still holding them at the end.',
+      'rulebook, hider deck', false, {
+        lead: `Cap the hand at ${num(6)} cards`,
+        detail: `Only the Draw 1, Expand 1 powerup raises the cap, one card per play, to ${num(8)} `
+          + 'at most. Going over the limit forces an immediate play-or-discard. Time bonuses count '
+          + 'only if you are still holding the card at the end.',
+        icon: 'hand',
+        basis: 'rulebook',
+        facts: [
+          fact('Draw 1, Expand 1 powerup', 'up-right-from-square'),
+          fact(`up to ${num(8)}`, 'hand'),
+        ],
+      });
+  }
 
   // 11 · frequency and reachability warnings
   // Gated off on an assumed schedule: C1 is dropped there for the same reason.
@@ -1824,6 +1995,52 @@ export function deriveRecommendations(reportParts) {
         basis: 'feed',
         facts: [fact(`${pct(Number(reach))} reachable in hiding period`, 'route', 'neutral',
           fillPct(Number(reach)))],
+      });
+  }
+
+  // 11b · Expansion Pack Vol. 1's new card types (ON only; EXPANSION_DECK numbers only)
+  if (vol1) {
+    const percent = EXPANSION_DECK.percentBonuses;
+    add('vol1_percent_bonuses', 63,
+      'Score percentage time bonuses at the end of the round, on hiding time alone. Each card '
+      + 'is worth its percentage of the hider\'s time before any other time bonus, and several '
+      + 'cards add up without compounding. By players\' count the pack has '
+      + `${num(percent[0].count)} at ${pct(percent[0].share, 0)} and ${num(percent[1].count)} `
+      + `at ${pct(percent[1].share, 0)}. It does not say how Tiny Home or Seventh Seal interact `
+      + 'with them, so agree that first.',
+      'Expansion Pack Vol. 1 reference rules (scoring); card values and counts from community '
+      + 'inventories', false, {
+        lead: 'Score percentage bonuses on hiding time alone',
+        detail: 'A percentage card counts only if it is still in the hand at the end, like any '
+          + 'time bonus. It is a share of the hiding time excluding every other bonus, and two '
+          + 'cards add, they do not multiply. The card values and counts in the text are '
+          + 'players\' counts, not an official list. Whether Tiny Home\'s boost or Seventh '
+          + 'Seal\'s doubling touches them is not stated anywhere.',
+        icon: 'hourglass-half',
+        // The lead and both facts are the official scoring rule; the counts stay in the text.
+        basis: 'rulebook',
+        facts: [fact('hiding time only', 'clock'), fact('add, never compound', 'equals')],
+      });
+    const trap = EXPANSION_DECK.timeTrap;
+    add('vol1_time_traps', 65,
+      'Place a time trap only on a transit station that is a valid hiding zone. The card '
+      + 'leaves your hand when you place it, and any time it earns is added to your hiding time '
+      + 'at once. Passing through a station means riding a line that physically runs through '
+      + 'it, on the same side of the road for a bus stop. By players\' count the pack has '
+      + `${num(trap.count)}. How fast a trap grows and when it pays out are known only from one `
+      + 'player\'s transcription of the card, so read those off your own card.',
+      'Expansion Pack Vol. 1 reference rules (placement, timing, passing through); trap count '
+      + 'from community inventories; interpretation vol1_trap_details', false, {
+        lead: 'Place time traps on hiding-zone stations',
+        detail: 'Placement, leaving the hand, the immediate award and what passing through '
+          + 'means are official. The growth rate and the payout trigger rest on one '
+          + 'transcription of the card, so this page prints no numbers for them.',
+        icon: 'stopwatch',
+        basis: 'rulebook',
+        facts: [
+          fact('hiding-zone stations only', 'location-dot'),
+          fact('leaves the hand when placed', 'hand'),
+        ],
       });
   }
 
@@ -1958,13 +2175,17 @@ function synthArgv(opts, feeds = []) {
   if (get(opts, 'boardSlackS')) argv.push('--board-slack', String(opts.boardSlackS));
   if (get(opts, 'offline')) argv.push('--offline');
   if (get(opts, 'refresh')) argv.push('--refresh');
+  // Only when ON, so a base-game run's command line is the one it always was.
+  if (Boolean(get(opts, 'expansionVol1'))) argv.push('--expansion-vol1');
   return argv;
 }
 
 const AFFECT_METRIC_ID = /^([A-F]\d|IR\d|[RSEAX]\d)$/;
 const QUESTION_LABEL = new Map(QUESTIONS.map((q) => [q.id, q.label]));
 const QUESTION_CATEGORY = new Map(QUESTIONS.map((q) => [q.id, q.category]));
-const CURSE_NAME = new Map(CURSES.map((c) => [c.id, c.name]));
+// Both curse lists, unconditionally: no base `affects` entry equals an expansion id
+// (asserted in catalogue.js), so a base-game run links exactly what it always did.
+const CURSE_NAME = new Map(CURSES.concat(EXPANSION_CURSES).map((c) => [c.id, c.name]));
 
 /**
  * Classify one `INTERPRETATIONS[].affects` entry as a metric, hider's-guide metric, cap,
@@ -2036,7 +2257,10 @@ export function buildProvenance(opts, feed, geo, size, asOf, degradations, borde
 
   const derivation = border && typeof border.derivation === 'string' ? border.derivation : '';
   const synthesized = feeds.some((r) => r && r.synthesized);
-  const interpretations = INTERPRETATIONS.slice()
+  // Expansion Pack Vol. 1's interpretations join the list before the sort, only when ON.
+  const interpretations = (Boolean(get(opts, 'expansionVol1'))
+    ? INTERPRETATIONS.concat(EXPANSION_INTERPRETATIONS)
+    : INTERPRETATIONS.slice())
     .sort((a, b) => cmpStr(a.id, b.id))
     .map((row) => {
       const text = (row.byDerivation && derivation && row.byDerivation[derivation]) || row.text;

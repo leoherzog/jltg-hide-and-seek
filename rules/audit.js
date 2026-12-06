@@ -19,12 +19,15 @@
 // after their keys have been sorted.
 
 import {
-  M_PER_MILE, QUARTER_MILE_M, SEEKER_SAMPLE_CAP, SURV_FULL_UNIVERSE_MAX,
-  cmpStr, rhu, num, pct, mins, miles, milesRange, quantile, fillPct, explainText,
+  M_PER_MILE, M_PER_KM, QUARTER_MILE_M, SEEKER_SAMPLE_CAP, SURV_FULL_UNIVERSE_MAX,
+  cmpStr, rhu, num, pct, mins, miles, milesRange, km, quantile, fillPct, explainText, capWord,
 } from '../lib/core.js';
-import { Projection, bboxContains, bboxExpand } from '../lib/geo.js';
+import { Projection, bboxContains, bboxExpand, haversineM } from '../lib/geo.js';
 import { GEO_CATEGORIES, LOW_STREETVIEW_COUNTRIES } from '../osm/geodata.js';
-import { QUESTIONS, CURSES, THERMO_DEGENERATE_SHARE, catalogueFor } from './catalogue.js';
+import {
+  QUESTIONS, CURSES, THERMO_DEGENERATE_SHARE, catalogueFor,
+  EXPANSION_CURSES, EXPANSION_DECK, EXPANSION_DISTANCE_GATES, VOL1_GATE_RARE_SHARE,
+} from './catalogue.js';
 
 const RAD = Math.PI / 180.0;
 
@@ -2093,6 +2096,16 @@ const S3_CURSE_PREDICATE_WORDS = Object.freeze({
   animal_habitat: 'OSM: parks, nature reserves, forest/grass/meadow landuse and named water (BBOX)',
   u_turn: 'GTFS: share of stops with a second route, and the wait for a departure on a '
     + 'different route',
+  // ── Expansion Pack Vol. 1 keys, read only by auditExpansionCurses ──
+  commercial_airport: 'OSM: aeroway=aerodrome carrying an IATA code (BBOX); an airport beyond '
+    + 'the border is not counted',
+  distance_gate: "Geometry: the card's casting distance for this game size (the shorter of its "
+    + 'mile and kilometre printings) against the farthest apart the two sides can be on this '
+    + "map: the stations' diameter plus a hiding-zone radius at each end, or the border's "
+    + 'diagonal plus one hiding-zone radius if longer',
+  museum: 'OSM: tourism=museum, named ones only (BBOX)',
+  water_or_coast: 'OSM: natural=water, landuse=reservoir|basin and waterway=river|canal, pools '
+    + 'excluded, named or not, plus natural=coastline and derived great-lake shore (BBOX)',
 });
 
 // Curses whose map-specific judgement is an INTERPRETATIONS row.
@@ -2283,6 +2296,261 @@ export function auditCurses(size, geo, gtfsFacts, countryCode, metrics = null) {
       degrade,
       interpId: Object.prototype.hasOwnProperty.call(S3_CURSE_INTERP, c.id)
         ? S3_CURSE_INTERP[c.id] : null,
+    });
+  }
+  return out;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// S3 · EXPANSION PACK VOL. 1 CURSE AUDIT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Called by worker.js only on a run with `opts.expansionVol1`; `auditCurses` above
+// never reads anything in this block. Four kinds of row:
+//
+//   GATE        a casting distance against the map's reach. The only path to `remove`.
+//   SIGNAL      an OSM count already in `geo.curseCounts`. A zero warns, never removes.
+//   UNMEASURED  a real need nothing fetched can measure. No count, always kept.
+//   STATIC      not map-contingent.
+
+/** Predicates decided without OSM: exempt from the osm_not_queried / osm_unavailable fallback. */
+const S3_EXPANSION_NON_OSM_PREDICATES = Object.freeze(['distance_gate']);
+
+/** `size.name` → index into an EXPANSION_DISTANCE_GATES triple. */
+const S3_SIZE_INDEX = Object.freeze({ small: 0, medium: 1, large: 2 });
+
+// Tier-3 rows with no data: the `predicate` string printed in the deciding-test appendix.
+const S3_EXPANSION_UNMEASURED = Object.freeze({
+  anonymous_benefactor: 'Not measured: needs passers-by and a unit of cash',
+  archaeologist: 'Not measured: building ages are not in the map files',
+  hide_and_seek_ception: 'Not measured: ground away from every station, and the number of seekers',
+  post_office: 'Not measured: post offices are not in the map files',
+  queue: 'Not measured: nothing mapped says where people queue',
+  quill: 'Not measured: handwritten lettering is not mapped',
+  shrewd_critic: 'Not measured: star ratings are not in OpenStreetMap',
+});
+
+// Zero-count wording for the six count rows: [lead, sentence appended to removalRule, fact text].
+const S3_EXPANSION_ZERO = Object.freeze({
+  bargain_hunter: Object.freeze(['no shops mapped here',
+    'No shop of any kind is mapped inside the border. It is still never auto-removed.',
+    'none mapped']),
+  curious_explorer: Object.freeze(['no named museum mapped here',
+    'OpenStreetMap has no named museum inside the border. Check your own map app before you '
+    + 'shuffle.', 'none mapped']),
+  grass_toucher: Object.freeze(['no green space mapped here',
+    'No park, reserve, woodland or meadow is mapped inside the border, so such ground will be '
+    + 'hard to find for either side.', 'none mapped']),
+  planespotter: Object.freeze(['check for an airport just outside the map',
+    'No commercial airport is mapped inside the border. Look for one near it on your map app '
+    + 'before you shuffle.', 'none inside the border']),
+  pomologist: Object.freeze(['no grocery mapped here',
+    'No grocery is mapped inside the border, so fruit would have to come from somewhere this '
+    + 'count does not see.', 'none mapped']),
+  seabird: Object.freeze(['no lake, river or coast mapped here',
+    'No lake, reservoir, river, canal or coastline is mapped inside the border.',
+    'no water mapped']),
+});
+
+// Expansion curses whose judgement is an EXPANSION_INTERPRETATIONS row.
+const S3_EXPANSION_CURSE_INTERP = Object.freeze({
+  anonymous_benefactor: 'vol1_spending_curses',
+  archaeologist: 'vol1_tiers_are_our_call',
+  bargain_hunter: 'vol1_counts_warn_only',
+  blind_wanderer: 'vol1_distance_gates',
+  curious_explorer: 'vol1_counts_warn_only',
+  express_route: 'vol1_unsettled_costs',
+  five_minute_king: 'vol1_unsettled_costs',
+  freewheeler: 'vol1_distance_gates',
+  grass_toucher: 'vol1_counts_warn_only',
+  hide_and_seek_ception: 'vol1_two_seekers_reading',
+  landline: 'vol1_distance_gates',
+  mind_meld: 'vol1_two_seekers_reading',
+  passenger_princess: 'vol1_two_seekers_reading',
+  plagued_word: 'vol1_distance_gates',
+  planespotter: 'vol1_counts_warn_only',
+  pomologist: 'vol1_counts_warn_only',
+  post_office: 'vol1_spending_curses',
+  queue: 'vol1_tiers_are_our_call',
+  quill: 'vol1_tiers_are_our_call',
+  seabird: 'vol1_counts_warn_only',
+  shrewd_critic: 'vol1_tiers_are_our_call',
+  untethered_spirit: 'vol1_unsettled_costs',
+  zipped_lip: 'vol1_two_seekers_reading',
+});
+
+/** @param {Object} o @param {string} k @returns {boolean} */
+const s3Has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+// Import-time guards: the tables above against the catalogue (which cannot import this file).
+for (const c of EXPANSION_CURSES) {
+  const pk = c.predicateKey;
+  if (pk !== null && !s3Has(S3_CURSE_PREDICATE_WORDS, pk)) {
+    throw new Error(`Vol. 1 curse ${c.id}: predicate ${pk} has no printed words`);
+  }
+  const interp = S3_EXPANSION_CURSE_INTERP[c.id];
+  if ((interp === 'vol1_unsettled_costs') !== EXPANSION_DECK.unsettledCurseIds.includes(c.id)
+    || (interp === 'vol1_two_seekers_reading') !== (c.minSeekers === 2)
+    || (interp === 'vol1_distance_gates') !== (pk === 'distance_gate')) {
+    throw new Error(`Vol. 1 curse ${c.id}: interpretation link and catalogue flags disagree`);
+  }
+  // Every tier-3 row with no predicate says what is not measured; nothing else does.
+  if (s3Has(S3_EXPANSION_UNMEASURED, c.id) !== (c.tier === 3 && pk === null)) {
+    throw new Error(`Vol. 1 curse ${c.id}: unmeasured wording and catalogue row disagree`);
+  }
+  // Every count row has its zero wording; nothing else does.
+  const counted = pk !== null && !S3_EXPANSION_NON_OSM_PREDICATES.includes(pk);
+  if (s3Has(S3_EXPANSION_ZERO, c.id) !== counted) {
+    throw new Error(`Vol. 1 curse ${c.id}: zero-count wording and predicate disagree`);
+  }
+  if ((pk === 'distance_gate') !== s3Has(EXPANSION_DISTANCE_GATES, c.id)) {
+    throw new Error(`Vol. 1 curse ${c.id}: distance gate and predicate disagree`);
+  }
+}
+for (const id of [...Object.keys(S3_EXPANSION_UNMEASURED), ...Object.keys(S3_EXPANSION_ZERO),
+  ...Object.keys(S3_EXPANSION_CURSE_INTERP)]) {
+  if (!EXPANSION_CURSES.some((c) => c.id === id)) {
+    throw new Error(`Vol. 1 audit table names an unknown curse: ${id}`);
+  }
+}
+
+/**
+ * Decide keep / warn / remove for the 50 Expansion Pack Vol. 1 curses, in
+ * EXPANSION_CURSES order. worker.js appends these after `auditCurses`' rows.
+ *
+ * No row is ever `player-choice`, and the only path to `remove` is a distance
+ * gate with a measured diameter AND a finite border box: the card's casting
+ * distance (the shorter of its two printings) strictly over the farthest apart
+ * the two sides can be, `max(diameterM + 2 × zoneRadiusM, bbox diagonal +
+ * zoneRadiusM)`. An OSM zero only warns. With `geo` unavailable the six count
+ * rows keep and degrade `osm_unavailable`; gate rows still decide from
+ * `metrics` and `geo.bbox`.
+ *
+ * Each row is a CurseAudit plus four fields base rows never carry: `pack`,
+ * `spending`, `unmeasured`, `unsettled`.
+ *
+ * @param {Object} size  reads `name` and `zoneRadiusM`
+ * @param {Object} geo   reads `available`, `curseCounts`, `bbox` (S, W, N, E)
+ * @param {Object} gtfsFacts unused; kept so the call mirrors `auditCurses`
+ * @param {string|null} countryCode unused; kept so the call mirrors `auditCurses`
+ * @param {Object|null} [metrics] the `networkMetrics()` table, for `diameterM`
+ * @returns {Array<Object>} CurseAudit rows
+ */
+export function auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics = null) {
+  // A missing size or geo is "not evaluated", never a throw and never a measured zero.
+  size = size || {};
+  geo = geo || {};
+  const counts = geo.available && geo.curseCounts ? geo.curseCounts : {};
+  // Numbers only: `Number(null)` is 0, and a radius of 0 would shrink the reach, which
+  // is the direction that removes a curse.
+  const D = metrics && typeof metrics.diameterM === 'number' ? metrics.diameterM : NaN;
+  const r = typeof size.zoneRadiusM === 'number' ? size.zoneRadiusM : NaN;
+  const b = Array.isArray(geo.bbox) && geo.bbox.length === 4
+    && geo.bbox.every((v) => typeof v === 'number' && Number.isFinite(v)) ? geo.bbox : null;
+  const diag = b ? haversineM(b[0], b[1], b[2], b[3]) : NaN;
+  const unsettledIds = EXPANSION_DECK.unsettledCurseIds;
+  const aboveSmall = EXPANSION_DECK.unsettledAboveSmall;
+  const out = [];
+
+  for (const c of EXPANSION_CURSES) {
+    const pk = c.predicateKey || '';
+    const nonOsm = S3_EXPANSION_NON_OSM_PREDICATES.includes(pk);
+    const raw = pk && !nonOsm && s3Has(counts, c.id) ? counts[c.id] : null;
+    // Absent is not zero, and neither is anything that is not a count.
+    const count = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
+    const unmeasured = s3Has(S3_EXPANSION_UNMEASURED, c.id);
+    const predicate = s3Has(S3_CURSE_PREDICATE_WORDS, pk) ? S3_CURSE_PREDICATE_WORDS[pk]
+      : unmeasured ? S3_EXPANSION_UNMEASURED[c.id] : 'not map-contingent';
+    let action = 'keep';
+    let lead = '';
+    let detail = c.removalRule;
+    const facts = c.test ? [fact(c.test, 'filter')] : [];
+    /** @type {string|null} */ let degrade = null;
+
+    if (pk === 'distance_gate') {
+      const i = S3_SIZE_INDEX[size.name];
+      const g = EXPANSION_DISTANCE_GATES[c.id];
+      if (i === undefined || !g || !Number.isFinite(D) || D <= 0
+        || !Number.isFinite(r) || r < 0 || !b || !Number.isFinite(diag)) {
+        action = 'warn';
+        degrade = 'not_evaluated';
+        lead = 'casting distance not checked';
+        detail = `${c.removalRule} The map's width was not available on this run.`;
+      } else {
+        // The shorter twin in metres; the reach is then printed in that twin's own unit.
+        const miM = g.mi[i] * M_PER_MILE;
+        const kmM = g.km[i] * M_PER_KM;
+        const useMi = miM <= kmM;
+        const gate = useMi ? { m: miM, text: miles(miM) } : { m: kmM, text: km(kmM, 0) };
+        const fmt = useMi ? (m) => miles(m) : (m) => km(m, 1);
+        const fine = useMi ? (m) => miles(m, 3) : (m) => km(m, 2);
+        const reachM = Math.max(D + 2 * r, diag + r);
+        const sizeWord = capWord(size.name);
+        const remove = gate.m > reachM;
+        let reachText = fmt(reachM);
+        // A removal never prints the same number on both sides of "more than".
+        if (remove && fmt(gate.m) === reachText) reachText = fine(reachM);
+        if (remove) {
+          action = 'remove';
+          lead = 'the map is too small to cast it';
+          detail = `${c.removalRule} In a ${sizeWord} game it needs ${gate.text}, the shorter of `
+            + `its two printings, which is more than the ${reachText} this map allows between any `
+            + 'two points.';
+        } else if (gate.m >= VOL1_GATE_RARE_SHARE * reachM) {
+          action = 'warn';
+          lead = 'castable only from opposite ends';
+          detail = `${c.removalRule} In a ${sizeWord} game it needs ${gate.text}, most of the `
+            + `${reachText} this map allows between any two points, so the hider and the seekers `
+            + 'must be near opposite ends.';
+        } else {
+          detail = `${c.removalRule} In a ${sizeWord} game it needs ${gate.text}, and this map `
+            + `allows up to ${reachText} between two points.`;
+        }
+        facts.push(
+          fact(`needs ${gate.text}`, 'ruler-horizontal',
+            action === 'remove' ? 'danger' : action === 'warn' ? 'warning' : 'neutral'),
+          fact(`map allows ${reachText}`, 'arrows-left-right'),
+        );
+      }
+    } else if (pk) {
+      if (count === null) {
+        detail = `${c.removalRule} The count was not available on this run.`;
+      } else if (count === 0) {
+        const z = S3_EXPANSION_ZERO[c.id];
+        action = 'warn';
+        lead = z[0];
+        detail = `${c.removalRule} ${z[1]}`;
+        facts.push(fact(z[2], 'circle-minus', 'warning'));
+      }
+    }
+
+    if (c.spending) facts.push(fact('costs money', 'coins'));
+    // Words, not a digit: every number in a fact must appear in the row's why.
+    if (c.minSeekers === 2) facts.push(fact('needs two or more seekers', 'users'));
+    const unsettled = unsettledIds.includes(c.id)
+      && !(aboveSmall.includes(c.id) && size.name === 'small');
+    if (unsettled) facts.push(fact('cost unsettled', 'circle-question', 'warning'));
+
+    if (degrade === null && count === null && pk && !nonOsm) {
+      degrade = geo.available ? 'osm_not_queried' : 'osm_unavailable';
+    }
+
+    out.push({
+      id: c.id,
+      name: c.name,
+      tier: c.tier,
+      action,
+      predicate,
+      count,
+      why: explainText(lead, detail),
+      explain: { lead, detail },
+      facts,
+      degrade,
+      interpId: s3Has(S3_EXPANSION_CURSE_INTERP, c.id) ? S3_EXPANSION_CURSE_INTERP[c.id] : null,
+      pack: 'vol1',
+      spending: c.spending,
+      unmeasured,
+      unsettled,
     });
   }
   return out;

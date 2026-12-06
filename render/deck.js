@@ -12,6 +12,9 @@
 // 3. §08 keeps `remove` (a query returned zero: an instruction) visibly distinct from
 //    `player-choice` (no data can settle it: a conversation) — different word, icon,
 //    variant and definition entry.
+// 4. A run without Expansion Pack Vol. 1 renders exactly what it did before the pack
+//    existed: every pack branch is gated (see `s4PackOn`), and the §08 re-run offer is
+//    a separate export, `renderExpansionRerun`, that app.js puts at the foot of §08.
 //
 // Every renderer takes the partial report app.js has accumulated: a piece the worker
 // has not sent is not printed, and an empty section returns '' so app.js drops it and
@@ -35,6 +38,8 @@ import {
 import {
   S4_ORDINAL, s4Dist, s4JoinWords, s4Plural, s4LiveQuestions, sortedBy, fnum,
 } from './verdict.js';
+
+import { EXPANSION_DECK } from '../rules/catalogue.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Rulebook presentation constants (read, never recomputed)
@@ -156,13 +161,46 @@ const S4_SPENDING_CURSES = Object.freeze([
   'egg_partner', 'impressionable_consumer', 'lemon_phylactery',
 ]);
 
+// ── Expansion Pack Vol. 1 (an optional run, `report.opts.expansionVol1`) ──────
+//
+// Two gates, and every new branch sits behind one of them, so a run without the pack
+// renders byte-for-byte what it did before the pack existed:
+//   packOn — the run asked for the pack; for strings that read only `EXPANSION_DECK`.
+//   nVol1 > 0 — the audit sent pack rows; for every string that counts them and for
+//     every §08 change (the flag can be on while the rules stage has not landed, or
+//     the pack's audit failed and only the base deck is listed).
+// Pack rows are `report.curses` rows with `pack === 'vol1'`; base rows carry no `pack`.
+
+/** True when the run was asked to include Expansion Pack Vol. 1. */
+function s4PackOn(report) {
+  return Boolean((report && report.opts || {}).expansionVol1);
+}
+
+/** True for an Expansion Pack Vol. 1 curse row. */
+function s4IsVol1(c) {
+  return Boolean(c) && c.pack === EXPANSION_DECK.pack;
+}
+
+/** The "Vol. 1" mark on a pack row, and the term the §08 glossary defines. */
+function s4PackChip() {
+  return chip(EXPANSION_DECK.short, 'layer-group', { title: EXPANSION_DECK.label });
+}
+
+/** The §08 re-run note when a chosen file disables the button (mirrors §05's). */
+const S4_EXPANSION_FILE_NOTE = 'Re-run needs a URL feed. A chosen file can’t survive the '
+  + 'reload, so flip the switch on the landing page and choose the file again.';
+
 /** The page sizes the deck tables can offer. Which of them a table shows is a
  * function of its row total: `s4Pager` drops "50 at a time" at 50 rows or fewer and
  * the whole strip at 25 or fewer. */
 const PAGE_SIZES = Object.freeze(['all', '25', '50']);
 
-/** The page size both tables open on, and the fallback when a stored one is gone. */
+/** The page size §07's table opens on, and its fallback when a stored one is gone. */
 const DEFAULT_PAGE_SIZE = '25';
+
+/** §08's: every row. The base deck never reaches the pager (at most 24 rows), so only a
+ * run with Expansion Pack Vol. 1 can tell the two apart. */
+const CTABLE_DEFAULT_PAGE_SIZE = 'all';
 
 /** `DEFAULT_PAGE_SIZE` as a number, for the pager's first-paint count. */
 const DEFAULT_PAGE_ROWS = 25;
@@ -214,7 +252,8 @@ function s4ChipGroup(groupId, name, options, opts) {
   const radios = options.map((opt) => el(
     'wa-radio',
     join(opt.length > 2 && opt[2] ? waIcon(opt[2]) : '', esc(opt[1])),
-    { value: opt[0], appearance: 'button', size: 's' },
+    // A fourth element is extra attributes for the radio (§08's per-deck labels).
+    { value: opt[0], appearance: 'button', size: 's', ...(opt.length > 3 && opt[3] ? opt[3] : {}) },
   )).join('');
   return el('wa-radio-group', radios, {
     id: groupId,
@@ -303,11 +342,14 @@ function s4DefinitionList(rows) {
  * page. Rendered inert: `initDeckTables` owns every string in here after the first
  * paint, and the Previous/Next pair stays `hidden` until it runs.
  *
+ * `defaultSize` is the size the table opens on (its `DECK_TABLES` entry's
+ * `defaultSize`): §08 opens on every row, so the first paint says so.
+ *
  * @param {string} pagerId @param {string} tableId @param {number} total
- * @param {string} noun @param {string} groupLabel
+ * @param {string} noun @param {string} groupLabel @param {string} [defaultSize]
  * @returns {string}
  */
-function s4Pager(pagerId, tableId, total, noun, groupLabel) {
+function s4Pager(pagerId, tableId, total, noun, groupLabel, defaultSize = DEFAULT_PAGE_SIZE) {
   // A control that can only ever say "showing all of them" is noise, not a control.
   if (total <= PAGER_MIN_ROWS) return '';
   const options = [
@@ -315,8 +357,10 @@ function s4Pager(pagerId, tableId, total, noun, groupLabel) {
     ['25', '25 at a time', 'table-list'],
   ];
   if (total > PAGE_SIZE_50_MIN_ROWS) options.push(['50', '50 at a time', 'table-list']);
-  const status = el('p', esc(
-    `${num(1)}–${num(DEFAULT_PAGE_ROWS)} of ${num(total)} ${s4Plural(total, noun)}`,
+  const opensOnAll = defaultSize === 'all';
+  const status = el('p', esc(opensOnAll
+    ? `All ${num(total)} ${s4Plural(total, noun)}`
+    : `${num(1)}–${num(DEFAULT_PAGE_ROWS)} of ${num(total)} ${s4Plural(total, noun)}`,
   ), {
     className: 'wa-caption-xs wa-color-text-quiet',
     dataRole: 'count',
@@ -339,7 +383,7 @@ function s4Pager(pagerId, tableId, total, noun, groupLabel) {
     status,
     el('div', join(
       s4ChipGroup(`${pagerId}-size`, `${pagerId}-size`, options, {
-        label: groupLabel, value: DEFAULT_PAGE_SIZE,
+        label: groupLabel, value: opensOnAll ? 'all' : DEFAULT_PAGE_SIZE,
       }),
       nav,
     ), { className: 'wa-cluster wa-gap-s wa-align-items-center' }),
@@ -814,8 +858,12 @@ function s4CurseRows(report, curses, opts = {}) {
       dataSortTier: String(c.tier),
       dataSortCount: String(countN === null ? -1 : countN),
       dataBasis: c.interpId ? 'interp' : null,
+      // Pack rows only; a base row carries no attribute, which the pack filter reads
+      // as 'base'.
+      dataPack: s4IsVol1(c) ? EXPANSION_DECK.pack : null,
     };
-    if (S4_SPENDING_CURSES.includes(c.id)) {
+    // Base rows keep the three fixed ids; a pack row says so itself (`spending`).
+    if (S4_SPENDING_CURSES.includes(c.id) || (s4IsVol1(c) && c.spending === true)) {
       rowAttrs.dataSpending = '1';
       actionCell = el('span', s4ActionTag(c.action), { dataWhen: 'off' })
         + el('span', s4ActionTag('remove'), { dataWhen: 'on', hidden: true });
@@ -833,12 +881,17 @@ function s4CurseRows(report, curses, opts = {}) {
         'magnifying-glass', { appearance: 'outlined', title: 'The exact test that decided this' }),
     );
     const why = leadDetail(esc(lead), esc(detail), { chipsHtml: chips, summary: 'Why' });
+    const packMark = s4IsVol1(c) ? s4PackChip() : '';
     if (compact) {
-      rows.push([rowAttrs, [el('b', esc(c.name)), why]]);
+      rows.push([rowAttrs, [
+        el('b', esc(c.name))
+          + (packMark ? el('div', packMark, { className: 'wa-cluster wa-gap-2xs' }) : ''),
+        why,
+      ]]);
       continue;
     }
     rows.push([rowAttrs, [
-      el('b', esc(c.name)) + el('div', s4TierChips(c.tier), {
+      el('b', esc(c.name)) + el('div', join(s4TierChips(c.tier), packMark), {
         className: 'wa-cluster wa-gap-2xs',
       }),
       actionCell,
@@ -869,9 +922,14 @@ function s4TierChips(tier) {
  * `#nospend`, because the rows beside that switch already name what it moves. Each
  * segment carries its action's variant so the chips below read as its legend.
  *
- * @param {Object} report @param {ReadonlyArray<Object>} curses @returns {string}
+ * With pack rows in the table (`opts.pack`) the subhead no longer says the map decides
+ * them: some of the pack's rows have nothing on the map to measure.
+ *
+ * @param {Object} report @param {ReadonlyArray<Object>} curses
+ * @param {{pack?: boolean}} [opts] @returns {string}
  */
-function s4DeckStrip(report, curses) {
+function s4DeckStrip(report, curses, opts = {}) {
+  const { pack = false } = opts;
   if (!curses || curses.length === 0) return '';
   const shown = counter(curses, (c) => c.action);
   const order = S4_ACTION_ORDER.filter((a) => count(shown, a));
@@ -889,7 +947,9 @@ function s4DeckStrip(report, curses) {
     { variant: S4_ACTION_TAG[a][2], appearance: 'outlined' },
   )).join(''), { className: 'wa-cluster wa-gap-2xs' });
   return el('div', join(
-    subhead(`The ${num(total)} curses this map decides, as printed`),
+    subhead(pack
+      ? `The ${num(total)} curses in the main table, as printed`
+      : `The ${num(total)} curses this map decides, as printed`),
     budgetBar(segments, total, {
       ariaLabel: `${num(total)} curses: ${spoken}`,
       variants: order.map((a) => S4_ACTION_TAG[a][2]),
@@ -905,6 +965,11 @@ function s4DeckStrip(report, curses) {
  * rulebook flags the first two and is silent on the third). The deciding predicates
  * are collected into one appendix at the foot; every row links to its own.
  *
+ * With Expansion Pack Vol. 1 rows present (`nVol1 > 0`) the same table holds both
+ * decks: pack rows carry a "Vol. 1" chip and `data-pack`, a deck filter joins the action
+ * filter, and the title, strip, lede and Count tooltip stop claiming that the map
+ * decides every row. Without them every string below is the base game's, verbatim.
+ *
  * @param {Object} payload @returns {string}
  */
 export function renderCurses(payload) {
@@ -915,36 +980,74 @@ export function renderCurses(payload) {
   const main = curses.filter((c) => c.tier <= 3);
   const tier4 = curses.filter((c) => c.tier >= 4);
 
+  // Every §08 change for the pack is gated on pack rows, not on the flag alone.
+  const nVol1 = curses.filter(s4IsVol1).length;
+  const vol1 = nVol1 > 0;
+  const nVol1Main = main.filter(s4IsVol1).length;
+  const nBaseMain = main.filter((c) => !s4IsVol1(c)).length;
+  const nUnmeasured = main.filter((c) => c.unmeasured === true).length;
+
   // The heading, strip, filter and answer line count main; chip values stay the one-word actions bindFilter reads.
   const shown = counter(main, (c) => c.action);
   const present = S4_ACTION_ORDER.filter((a) => count(shown, a));
-  const options = [['all', `All ${num(main.length)}`, 'list']];
+  // With the deck filter on the page, each action chip also carries its label for one
+  // deck alone, so `applyRows` can swap the count to match the deck chosen. All three
+  // are formatted here; the page computes none of them.
+  const hasPackFilter = vol1 && nVol1Main > 0;
+  const mainBase = main.filter((c) => !s4IsVol1(c));
+  const mainPack = main.filter(s4IsVol1);
+  const shownBase = counter(mainBase, (c) => c.action);
+  const shownPack = counter(mainPack, (c) => c.action);
+  const deckLabels = (all, base, pack) => (hasPackFilter
+    ? { dataLabelAll: all, dataLabelBase: base, dataLabelVol1: pack } : null);
+  const options = [['all', `All ${num(main.length)}`, 'list', deckLabels(
+    `All ${num(main.length)}`, `All ${num(mainBase.length)}`, `All ${num(mainPack.length)}`)]];
   for (const a of present) {
-    options.push([a, `${S4_ACTION_TAG[a][0]} · ${num(count(shown, a))}`, S4_ACTION_TAG[a][1]]);
+    const word = S4_ACTION_TAG[a][0];
+    options.push([a, `${word} · ${num(count(shown, a))}`, S4_ACTION_TAG[a][1], deckLabels(
+      `${word} · ${num(count(shown, a))}`, `${word} · ${num(count(shownBase, a))}`,
+      `${word} · ${num(count(shownPack, a))}`)]);
   }
 
   const words = waDetails('What these words mean', el('div', join(
     s4DefinitionList(S4_ACTION_DEF.map(([key, meaning]) => [s4ActionTag(key), meaning])),
     s4DefinitionList(S4_TIER_DEF.map(([term, plain, meaning, icon]) => [
       join(chip(term, icon), term === 'tier 1' ? basisChip('rulebook') : '', el('b', esc(plain))),
-      meaning])),
+      meaning]).concat(vol1 ? [[
+      join(s4PackChip(), el('b', esc('from the expansion pack'))),
+      `A curse from ${EXPANSION_DECK.label}. The pack names no curse to remove on any map, so `
+        + "every verdict on these rows is this page's own call, and most card details come "
+        + "from players' transcriptions.",
+    ]] : [])),
   ), { className: 'wa-grid wa-gap-m', style: '--min-column-size:300px' }), { appearance: 'plain' });
 
   // `words` sits outside #ccontrols, which is `position: sticky`: an open definition
   // list inside it would pin ~500px of glossary over the table.
-  const controls = el('div',
-    s4ChipGroup('cchips', 'cfilter', options, { label: 'Filter curses by action' }), {
-      className: 'wa-split wa-flex-wrap wa-gap-s', id: 'ccontrols',
-    });
+  //
+  // The deck filter folds into `applyRows`' page window and `data-match`, so app.js's
+  // own `bindFilter` copy needs no change. Values are the row's `data-pack`, or 'base'.
+  const packFilter = hasPackFilter ? s4ChipGroup('cpack', 'cpack', [
+    ['all', 'Both decks', 'list'],
+    ['base', `Base game · ${num(nBaseMain)}`, 'book'],
+    [EXPANSION_DECK.pack, `${EXPANSION_DECK.short} · ${num(nVol1Main)}`, 'layer-group'],
+  ], { label: 'Filter curses by deck' }) : '';
+  const controls = el('div', join(
+    s4ChipGroup('cchips', 'cfilter', options, { label: 'Filter curses by action' }),
+    packFilter,
+  ), {
+    className: 'wa-split wa-flex-wrap wa-gap-s', id: 'ccontrols',
+  });
 
-  const spending = sortedBy(curses.filter((c) => S4_SPENDING_CURSES.includes(c.id)),
-    (c) => [String(c.name || '')]);
+  // Base rows: the three fixed ids. Pack rows: their own `spending` flag.
+  const spending = sortedBy(curses.filter((c) => S4_SPENDING_CURSES.includes(c.id)
+    || (s4IsVol1(c) && c.spending === true)), (c) => [String(c.name || '')]);
   let toggle = '';
   if (spending.length) {
     // A name without its "Curse of the" prefix, joined into one sentence per basis.
-    const names = (list) => s4JoinWords(list.map((c) => String(c.name || '').replace(/^Curse of the /, '')));
+    const names = (list) => s4JoinWords(list.map((c) => String(c.name || '').replace(/^Curse of (the )?/, '')));
     const byRule = spending.filter((c) => c.tier === 1);
-    const byCall = spending.filter((c) => c.tier !== 1);
+    const byCall = spending.filter((c) => c.tier !== 1 && !s4IsVol1(c));
+    const byPack = spending.filter((c) => c.tier !== 1 && s4IsVol1(c));
     const legend = [];
     if (byRule.length) {
       legend.push([basisChip('rulebook'),
@@ -954,8 +1057,16 @@ export function renderCurses(payload) {
       legend.push([linkChip('#interp-spending_curses_grouped', 'Our call', 'scale-balanced', { variant: 'warning' }),
         `${names(byCall)} also ${byCall.length === 1 ? 'needs' : 'need'} a purchase. The rulebook does not say so.`]);
     }
+    if (byPack.length) {
+      legend.push([
+        linkChip('#interp-vol1_spending_curses', 'Our call', 'scale-balanced', { variant: 'warning' }),
+        `${names(byPack)} ${byPack.length === 1 ? 'costs' : 'cost'} money too: postage, or a unit `
+          + 'of cash given away. The pack does not say so.']);
+    }
     toggle = waCallout(el('div', join(
-      legendRow(legend, { label: 'Curses that need a purchase' }),
+      legendRow(legend, {
+        label: byPack.length ? 'Curses that cost money' : 'Curses that need a purchase',
+      }),
       waSwitch('Nobody spends money during this game', { checked: false, id: 'nospend' }),
     ), { className: 'wa-stack wa-gap-xs' }), { variant: 'neutral', appearance: 'outlined', icon: null });
   }
@@ -963,13 +1074,18 @@ export function renderCurses(payload) {
   const table = s4Table([
     ['Curse', 'name', 'text'],
     ['Action', 'action', 'num'],
-    ['Count', 'count', 'num',
-      'Qualifying features inside the border; outside does not exist for this game'],
+    ['Count', 'count', 'num', vol1
+      ? `Qualifying features inside the border. Some ${EXPANSION_DECK.short} casting costs reach `
+        + 'past it; their notes say so.'
+      : 'Qualifying features inside the border; outside does not exist for this game'],
     'Why',
   ], s4CurseRows(report, main), { tableId: 'ctable' });
 
+  // §08 opens on every row (`DECK_TABLES`' `defaultSize`): with the pack on, a 25-row
+  // window would put base rows and a spending row on page 2. At 25 rows or fewer, the
+  // base deck's only size, there is no pager at all.
   const pager = s4Pager('cpager', 'ctable', main.length, 'curse',
-    'How many curses to show at once');
+    'How many curses to show at once', CTABLE_DEFAULT_PAGE_SIZE);
 
   let details = '';
   if (tier4.length) {
@@ -994,7 +1110,9 @@ export function renderCurses(payload) {
     typeof c.tier === 'number' ? c.tier : 0, String(c.name || ''), String(c.id || ''),
   ]).map((c) => el(
     'tr',
-    el('td', el('b', esc(c.name)) + el('span', esc(`tier ${num(c.tier)}`), {
+    el('td', el('b', esc(c.name)) + el('span', esc(s4IsVol1(c)
+      ? `tier ${num(c.tier)} · ${EXPANSION_DECK.short}`
+      : `tier ${num(c.tier)}`), {
       className: 'wa-caption-xs wa-color-text-quiet', style: 'display:block',
     })) + el('td', el('pre', esc(c.predicate))),
     { id: `pred-${c.id}` },
@@ -1003,15 +1121,29 @@ export function renderCurses(payload) {
     waScroller(el('table', predHead + el('tbody', predRows), { className: 'wa-zebra-rows' })),
     { appearance: 'plain' });
 
-  const title = `${num(count(shown, 'keep'))} of ${num(main.length)} map-dependent curses work `
-    + 'as printed here';
-  const lede = 'The curses this map decides, checked against its geography and network.';
+  // With pack rows the main table holds rows nothing on the map measures, so the title,
+  // lede and first chip stop saying the map decides them.
+  const title = vol1
+    ? `${num(count(shown, 'keep'))} of ${num(main.length)} curses in this table stay in the deck `
+      + 'as printed'
+    : `${num(count(shown, 'keep'))} of ${num(main.length)} map-dependent curses work `
+      + 'as printed here';
+  const lede = vol1
+    ? `Base-game and ${EXPANSION_DECK.label} curses, checked against this map's geography and `
+      + 'network wherever there is data to check.'
+    : 'The curses this map decides, checked against its geography and network.';
   const ledeHtml = join(
-    chip(`${num(main.length)} map-dependent`, 'map'),
+    vol1 ? chip(`${num(main.length)} in this table`, 'map')
+      : chip(`${num(main.length)} map-dependent`, 'map'),
+    vol1 && nUnmeasured > 0 ? chip(`${num(nUnmeasured)} not measured`, 'circle-question') : '',
     tier4.length ? linkChip('#curses-tier4', `${num(tier4.length)} not about the map`, 'clock') : '',
     chip(`${num(curses.length)} in the deck`, 'layer-group'),
+    vol1 ? chip(`${num(nVol1)} from ${EXPANSION_DECK.label}`, 'layer-group') : '',
     linkChip('#interp-in_border_rule', 'Inside the border only',
       'scale-balanced', { variant: 'warning' }),
+    vol1 ? linkChip('#interp-vol1_counts_warn_only',
+      `Some ${EXPANSION_DECK.short} costs reach past the border`,
+      'scale-balanced', { variant: 'warning' }) : '',
   );
   const nRemove = count(shown, 'remove');
   const nWarn = count(shown, 'warn');
@@ -1024,10 +1156,70 @@ export function renderCurses(payload) {
   ), { className: 'wa-body-s' });
 
   const body = el('div', join(
-    s4DeckStrip(report, main), toggle, controls, words, table, pager, details, tests,
+    s4DeckStrip(report, main, { pack: vol1 }), toggle, controls, words, table, pager, details,
+    tests,
   ), { className: 'wa-stack wa-gap-l' });
   return section('curses', S4_ORDINAL, title, body, {
     kicker: 'The curse deck', lede, ledeHtml, answerHtml: answer,
+  });
+}
+
+/**
+ * §08's offer to run the same map again with Expansion Pack Vol. 1 flipped: "Re-run
+ * with" on a base run, "Re-run without it" on a pack run. A block of its own, which
+ * app.js appends after `renderCurses`, so §08's own string is untouched by it.
+ *
+ * `#expansion-rerun` is wired by app.js (a document-delegated click, as §05's
+ * `#suggest-rerun` is). The re-run is a fresh document load replaying the sources, so a
+ * chosen `File` cannot survive it: the button is disabled and `#expansion-note` says
+ * why. Otherwise the note ships empty, for app.js to write into when the handoff cannot
+ * be stored; `role="status"` announces that and `tabindex="-1"` lets app.js focus it.
+ *
+ * Reads `report.opts.expansionVol1`, `report.sourceKinds` and whether `report.curses`
+ * holds a pack row, and returns '' whenever `renderCurses` does.
+ *
+ * @param {Object} payload the accumulated (possibly partial) report
+ * @returns {string}
+ */
+export function renderExpansionRerun(payload) {
+  const report = payload || {};
+  if ((report.curses || []).length === 0) return '';
+  const on = s4PackOn(report);
+  const kinds = Array.isArray(report.sourceKinds) ? report.sourceKinds : [];
+  const hasFile = kinds.includes('file');
+  // The flag can be on with no pack row above: the pack's audit failed and §08 lists the
+  // base deck alone, so the line must not say the run includes it.
+  const listed = (report.curses || []).some(s4IsVol1);
+  let line = `Own ${EXPANSION_DECK.label}? Check its curses against this map too.`;
+  if (on) {
+    line = listed ? `This run includes ${EXPANSION_DECK.label}.`
+      : `${EXPANSION_DECK.label} was asked for, but its curses could not be checked on this `
+        + 'run. Only the base deck is listed.';
+  }
+  // "it" has no referent in a list of buttons, so the ON label names the pack in words
+  // only a screen reader gets. Slotted text, not `aria-label`: the name is computed from
+  // the button's own content, and the visible words stay at its start.
+  const button = el('wa-button', on
+    ? esc('Re-run without it') + el('span', esc(`, ${EXPANSION_DECK.label}`), {
+      className: 'wa-visually-hidden',
+    })
+    : esc(`Re-run with ${EXPANSION_DECK.label}`), {
+    id: 'expansion-rerun', type: 'button', variant: 'brand', appearance: 'outlined', size: 's',
+    disabled: hasFile,
+  });
+  const note = el('p', hasFile
+    ? join(waIcon('file-circle-xmark'), esc(S4_EXPANSION_FILE_NOTE))
+    : '', {
+    id: 'expansion-note', role: 'status', tabindex: '-1',
+    className: 'wa-caption-s wa-color-text-quiet',
+  });
+  return waCallout(el('div', join(
+    el('div', join(el('p', esc(line), { className: 'wa-body-s' }), button), {
+      className: 'wa-cluster wa-gap-s wa-align-items-center',
+    }),
+    note,
+  ), { className: 'wa-stack wa-gap-xs' }), {
+    variant: 'neutral', appearance: 'outlined', icon: 'layer-group',
   });
 }
 
@@ -1277,6 +1469,16 @@ export function renderProvenance(payload) {
   // §06 counts the map-dependent curses only (tiers 1–3), so §08 counts the same set.
   const mapCurses = curses.filter((c) => c.tier <= 3);
   const actionCounts = counter(mapCurses, (c) => c.action);
+  // Expansion Pack Vol. 1: `packOn` for what reads only EXPANSION_DECK, pack rows for
+  // every count of them. Both counts are filters over `report.curses`, never a difference.
+  const packOn = s4PackOn(report);
+  const nVol1 = curses.filter(s4IsVol1).length;
+  const nBase = curses.filter((c) => !s4IsVol1(c)).length;
+  const nUnmeasured = mapCurses.filter((c) => c.unmeasured === true).length;
+  const curseClause = nVol1 > 0
+    ? `${num(nBase)} base + ${num(nVol1)} ${EXPANSION_DECK.short} curses`
+    : `${num(curses.length)} curses`;
+  const sources = EXPANSION_DECK.curseSources;
   const bboxText = border
     ? `S ${num(border.bbox[0], 6, { comma: false })}, `
       + `W ${num(border.bbox[1], 6, { comma: false })}, `
@@ -1333,7 +1535,7 @@ export function renderProvenance(payload) {
         + `${size.inferred ? ' (inferred)' : ' (set by hand)'} · `
         + `${num(size.hidingPeriodMin)}-minute hiding period · `
         + `${s4Dist(report, size.zoneRadiusM, 2)} zones · `
-        + `${num(size.catalogueSize)} questions · ${num(curses.length)} curses`
+        + `${num(size.catalogueSize)} questions · ${curseClause}`
       : '', size.name ? join(
       waBadge(String(size.name).toUpperCase(), { variant: 'neutral' }),
       waTag(size.inferred ? 'inferred' : 'set by hand', {
@@ -1341,6 +1543,9 @@ export function renderProvenance(payload) {
       }),
       waTag(`${num(size.hidingPeriodMin)} min hiding period`, { icon: 'hourglass-half' }),
       waTag(`${s4Dist(report, size.zoneRadiusM, 2)} zones`),
+      packOn ? waTag(EXPANSION_DECK.label, { icon: 'layer-group' }) : '',
+      // The row prints its tags, not its text value, so the deck count needs one too.
+      nVol1 > 0 ? waTag(curseClause) : '',
     ) : ''],
     ['border', 'Border', border ? bboxText : '',
       border ? join(borderChip, el('span', esc(bboxText))) : ''],
@@ -1354,12 +1559,24 @@ export function renderProvenance(payload) {
     ) : ''],
     ['curses', 'Curse audit', curses.length ? `${num(curses.length)} curses checked` : '',
       curses.length ? join(
-        chip(`${num(mapCurses.length)} map-dependent`, 'map'),
+        // With pack rows the table holds rows nothing measures, as §08's own strip says.
+        nVol1 > 0 ? chip(`${num(mapCurses.length)} in the curse table`, 'map')
+          : chip(`${num(mapCurses.length)} map-dependent`, 'map'),
+        nVol1 > 0 && nUnmeasured > 0
+          ? chip(`${num(nUnmeasured)} not measured`, 'circle-question') : '',
         ...S4_ACTION_ORDER.filter((a) => count(actionCounts, a)).map((a) => chip(
           `${num(count(actionCounts, a))} ${S4_ACTION_TAG[a][0]}`, S4_ACTION_TAG[a][1],
           { variant: S4_ACTION_TAG[a][2], appearance: 'outlined' },
         )),
+        nVol1 > 0 ? chip(`${num(nVol1)} ${EXPANSION_DECK.short} curses in the deck`,
+          'layer-group') : '',
       ) : ''],
+    // A blank value drops the row, so a run without the pack prints exactly what it did.
+    ['', EXPANSION_DECK.label, packOn
+      ? `Official reference rules for ${num(sources.official)} curses and the new card types · `
+        + `${num(sources.community)} curses and most card values from community transcriptions · `
+        + 'no card text stored'
+      : ''],
     ['start', 'Round-start location and departure', hub
       ? `${hub.name} · stop ${opts.startStopId || hub.stopId} · ${String(opts.departure || '').slice(0, 5)}`
       : '', hub ? join(
@@ -1643,6 +1860,8 @@ export function renderFooter(payload) {
       : 'Admin divisions © OpenStreetMap contributors, ODbL'],
     ['map-location-dot', 'Basemap: OpenFreeMap, OpenMapTiles data'],
     ['book', "Rules from Jet Lag: The Game's Hide+Seek rulebook"],
+    s4PackOn(report) ? ['layer-group', `${EXPANSION_DECK.label}: official reference rules and `
+      + 'community card transcriptions'] : null,
     dateText ? ['calendar-check', `Analysis date ${dateText}, from the feed's calendar`] : null,
     ['circle-info', 'Scheduled times are estimates. Check live tracking on the day.'],
   ].filter((x) => x);
@@ -1687,40 +1906,48 @@ export function renderFooter(payload) {
 
 /**
  * Per-table interaction state, preserved across every re-render of its section.
- * `search` exists only for a table with a search box (the curses table has none).
+ * `search` exists only for a table with a search box (the curses table has none);
+ * `pack` only for the curses table, whose deck filter exists only on a run with
+ * Expansion Pack Vol. 1 rows (no `#cpack` reads as 'all').
  *
  * @type {Object<string, {sortKey: string|null, sortDir: number, filter: string,
- *                        search?: string, pageSize: string, page: number}>}
+ *                        search?: string, pack?: string, pageSize: string, page: number}>}
  */
 const DECK_STATE = {
   qtable: {
     sortKey: null, sortDir: 1, filter: 'all', search: '', pageSize: DEFAULT_PAGE_SIZE, page: 0,
   },
   ctable: {
-    sortKey: null, sortDir: 1, filter: 'all', pageSize: DEFAULT_PAGE_SIZE, page: 0,
+    sortKey: null, sortDir: 1, filter: 'all', pack: 'all', pageSize: CTABLE_DEFAULT_PAGE_SIZE,
+    page: 0,
   },
 };
 
 /** The no-spending switch is one switch for the whole page, not per table. */
 const SPEND_STATE = { on: false };
 
-/** The two tables this module wires, and the controls that drive each. */
+/** The two tables this module wires, the controls that drive each, and the page size
+ * each opens on (and falls back to). */
 const DECK_TABLES = Object.freeze([
   Object.freeze({
     tableId: 'qtable',
     groupId: 'qchips',
     searchId: 'qsearch',
+    packGroupId: null,
     pagerId: 'qpager',
     filterKey: 'status',
     noun: 'question',
+    defaultSize: DEFAULT_PAGE_SIZE,
   }),
   Object.freeze({
     tableId: 'ctable',
     groupId: 'cchips',
     searchId: null,
+    packGroupId: 'cpack',
     pagerId: 'cpager',
     filterKey: 'action',
     noun: 'curse',
+    defaultSize: CTABLE_DEFAULT_PAGE_SIZE,
   }),
 ]);
 
@@ -1807,9 +2034,26 @@ function applySort(table, st) {
 }
 
 /**
- * Decide every row's visibility from filter + search + page, and update the pager.
- * `data-match` is the channel shared with app.js's `bindFilter`: '0' means "hidden for
- * a reason other than the chip filter", and the page window is folded into it.
+ * A radio group's value: the property once upgraded and the attribute before then;
+ * falling through to the stored value would drop a restored choice on the paint where
+ * WebAwesome has not landed.
+ */
+function groupValue(group, stored) {
+  let want = stored || 'all';
+  if (group) {
+    const live = group.value;
+    if (live !== undefined && live !== null && live !== '') want = String(live);
+    else if (group.hasAttribute('value')) want = group.getAttribute('value');
+  }
+  return want;
+}
+
+/**
+ * Decide every row's visibility from filter + deck + search + page, and update the
+ * pager. `data-match` is the channel shared with app.js's `bindFilter`: '0' means
+ * "hidden for a reason other than the chip filter", and the page window is folded into
+ * it. The deck filter (§08's `#cpack`, only on a run with Expansion Pack Vol. 1 rows)
+ * acts before the page window, so a row it rejects is off every page and reads '0'.
  */
 function applyRows(spec) {
   const table = document.getElementById(spec.tableId);
@@ -1817,16 +2061,25 @@ function applyRows(spec) {
   const st = DECK_STATE[spec.tableId];
   const group = document.getElementById(spec.groupId);
   const input = spec.searchId ? document.getElementById(spec.searchId) : null;
+  const packGroup = spec.packGroupId ? document.getElementById(spec.packGroupId) : null;
 
-  // Read the property once upgraded and the attribute before then; falling through to
-  // 'all' would drop a restored filter on the paint where WebAwesome has not landed.
-  let want = st.filter || 'all';
-  if (group) {
-    const live = group.value;
-    if (live !== undefined && live !== null && live !== '') want = String(live);
-    else if (group.hasAttribute('value')) want = group.getAttribute('value');
-  }
+  const want = groupValue(group, st.filter);
   st.filter = want;
+  // No deck filter on the page means both decks, whatever was stored.
+  let pack = 'all';
+  if (packGroup) {
+    pack = groupValue(packGroup, st.pack);
+    st.pack = pack;
+    // The action chips count the deck chosen. Their three labels were formatted by
+    // `renderCurses`; this only picks one.
+    const key = pack === 'base' ? 'labelBase' : pack === 'all' ? 'labelAll' : 'labelVol1';
+    for (const radio of group ? group.querySelectorAll('wa-radio') : []) {
+      const label = radio.dataset[key];
+      if (!label) continue;
+      const text = Array.from(radio.childNodes).filter((n) => n.nodeType === 3).pop();
+      if (text && text.nodeValue.trim() !== label) text.nodeValue = `\n${label}`;
+    }
+  }
   let q = st.search || '';
   if (input) {
     q = String(input.value || '').trim().toLowerCase();
@@ -1839,12 +2092,16 @@ function applyRows(spec) {
   const filterOk = new Map();
   /** @type {Map<Element, boolean>} */
   const searchOk = new Map();
+  /** @type {Map<Element, boolean>} */
+  const packOk = new Map();
   for (const tr of rows) {
     const fOk = want === 'all' || tr.dataset[spec.filterKey] === want;
     const sOk = !q || tr.textContent.toLowerCase().includes(q);
+    const pOk = pack === 'all' || (tr.dataset.pack || 'base') === pack;
     filterOk.set(tr, fOk);
     searchOk.set(tr, sOk);
-    if (fOk && sOk) passing.push(tr);
+    packOk.set(tr, pOk);
+    if (fOk && sOk && pOk) passing.push(tr);
   }
 
   const size = st.pageSize === 'all' ? Infinity : Number(st.pageSize);
@@ -1863,7 +2120,7 @@ function applyRows(spec) {
   for (const tr of rows) {
     const onPage = windowed.has(tr);
     tr.dataset.match = (searchOk.get(tr) && onPage) ? '1' : '0';
-    tr.hidden = !filterOk.get(tr) || !onPage;
+    tr.hidden = !filterOk.get(tr) || !packOk.get(tr) || !onPage;
   }
 
   const pager = document.getElementById(spec.pagerId);
@@ -1886,7 +2143,8 @@ function applyRows(spec) {
 
 /**
  * The no-spending switch: Egg Partner, Impressionable Consumer and Lemon Phylactery
- * become `remove` together, and the action filter follows the switch.
+ * (plus any Expansion Pack Vol. 1 row marked `spending`) become `remove` together, and
+ * the action filter follows the switch.
  */
 function applySpending() {
   const sw = document.getElementById('nospend');
@@ -1935,6 +2193,22 @@ function wireTable(container, spec) {
     });
   }
 
+  // §08's deck filter, restored the same way. It exists only on a run with Expansion
+  // Pack Vol. 1 rows; without it `applyRows` reads 'all'.
+  const packGroup = spec.packGroupId ? document.getElementById(spec.packGroupId) : null;
+  if (packGroup) {
+    const stored = st.pack || 'all';
+    const has = stored === 'all'
+      || Boolean(packGroup.querySelector(`wa-radio[value="${CSS.escape(stored)}"]`));
+    st.pack = has ? stored : 'all';
+    if (packGroup.getAttribute('value') !== st.pack) packGroup.setAttribute('value', st.pack);
+    if (packGroup.value !== st.pack) packGroup.value = st.pack;
+    bindOnce(packGroup, 'deckPackBound', 'change', () => {
+      st.page = 0;
+      applyRows(spec);
+    });
+  }
+
   const input = spec.searchId ? document.getElementById(spec.searchId) : null;
   if (input) {
     if (input.value !== st.search) input.value = st.search;
@@ -1963,16 +2237,17 @@ function wireTable(container, spec) {
     const sizeGroup = document.getElementById(`${spec.pagerId}-size`);
     if (sizeGroup) {
       // A stored size whose option this table does not offer (a smaller total dropped
-      // "50") falls back to the default rather than paging by a size with no control.
+      // "50") falls back to the table's default rather than paging by a size with no
+      // control.
       const offered = PAGE_SIZES.includes(st.pageSize)
         && Boolean(sizeGroup.querySelector(`wa-radio[value="${CSS.escape(st.pageSize)}"]`));
-      if (!offered) st.pageSize = DEFAULT_PAGE_SIZE;
+      if (!offered) st.pageSize = spec.defaultSize;
       if (sizeGroup.getAttribute('value') !== st.pageSize) {
         sizeGroup.setAttribute('value', st.pageSize);
       }
       if (sizeGroup.value !== st.pageSize) sizeGroup.value = st.pageSize;
       bindOnce(sizeGroup, 'deckSizeBound', 'change', () => {
-        st.pageSize = String(sizeGroup.value || DEFAULT_PAGE_SIZE);
+        st.pageSize = String(sizeGroup.value || spec.defaultSize);
         st.page = 0;
         applyRows(spec);
       });

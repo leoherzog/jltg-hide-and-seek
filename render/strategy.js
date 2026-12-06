@@ -34,7 +34,7 @@ import {
 import { S4_STATUS_TAG } from './deck.js';
 // Pure frozen data, safe on the main thread. Read for one field: a tentacle question's
 // `param`, its reach in miles, which `QuestionAudit` does not carry (CONTRACT.md §(b)).
-import { QUESTIONS } from '../rules/catalogue.js';
+import { QUESTIONS, EXPANSION_DECK } from '../rules/catalogue.js';
 
 // ── rulebook presentation constants (read, never recomputed) ─────────────────
 
@@ -1158,6 +1158,42 @@ function sectionWholeField(report, views) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
+ * The deck tip's Expansion Pack Vol. 1 block: the pool chips, then one line per new card
+ * type. The caller gates it on the run's flag. Every number is read from `deck`
+ * (`EXPANSION_DECK`) and printed through `num()` or `pct()`; nothing is derived here.
+ * @param {typeof EXPANSION_DECK} deck
+ * @param {(rows: Array<[string, string]>) => string} lines the tip's icon-line list
+ * @returns {string} HTML
+ */
+function packDeckLines(deck, lines) {
+  const P = deck.percentBonuses;
+  const powerup = (key) => deck.powerups.find((row) => row.key === key) || {};
+  const first = powerup('discard3_draw4');
+  const second = powerup('draw2_expand2');
+  return join(
+    el('div', join(
+      chip(`${num(deck.pool.total)} cards with ${deck.short}`, 'layer-group'),
+      chip(`${pct(deck.poolCurseShare, 0)} curses if you shuffle it all in`, 'hand-sparkles', {
+        variant: 'warning',
+      }),
+    ), { className: 'wa-cluster wa-gap-2xs' }),
+    lines([
+      ['clock', `Percentage bonuses (${num(P[0].count)} × ${pct(P[0].share, 0)}, `
+        + `${num(P[1].count)} × ${pct(P[1].share, 0)} by players' count) score on hiding time `
+        + 'alone and add, never compound'],
+      // Card names carry digits and commas of their own, so each is quoted behind its count.
+      ['bolt', `${num(first.count)} × “${first.name}” and ${num(second.count)} × `
+        + `“${second.name}” join the powerups, by players' count; the second lifts your hand `
+        + `limit by ${num(second.expandBy)}`],
+      ['stopwatch', `${num(deck.timeTrap.count)} time traps, by players' count, go on `
+        + 'hiding-zone stations and leave your hand when placed'],
+      ['layer-group', "No official mixing rule: the rulebook's half, quarter, quarter still "
+        + 'holds as a target'],
+    ]),
+  );
+}
+
+/**
  * §03 — rulebook tips parameterised from this feed, dropped when they do not apply.
  * Each card shows its basis, its figures as chips, and the rulebook sections it cites,
  * with the clause text folded.
@@ -1173,6 +1209,10 @@ function sectionTactics(report) {
   const lines = (rows) => el('ul', rows.map(([icon, text]) => el(
     'li', iconLabel(icon, text, { quiet: false }),
   )).join(''), { className: 'wa-stack wa-gap-3xs wa-body-s wa-list-plain', role: 'list' });
+  // Expansion Pack Vol. 1. Every pack line below is gated on the run's own flag, so a
+  // base-game guide is unchanged. Each pack number is `EXPANSION_DECK` data.
+  const packOn = Boolean((report.opts || {}).expansionVol1);
+  const D = EXPANSION_DECK;
 
   tips.push({
     title: 'Spend the whole hiding period',
@@ -1280,6 +1320,7 @@ function sectionTactics(report) {
         chip('~¼ powerups', 'bolt'),
         chip('~¼ curses', 'hand-sparkles'),
       ), { className: 'wa-cluster wa-gap-2xs' }),
+      packOn ? packDeckLines(D, lines) : '',
       el('div', chip('Move powerup', 'person-running'), { className: 'wa-cluster' }),
       lines([
         ['hand', 'Costs your whole hand'],
@@ -1287,7 +1328,13 @@ function sectionTactics(report) {
         ['ban', 'Not playable in the end game'],
       ]),
     ),
-    clauses: [['The Hider Deck', 'six-card hand limit'], ['Powerups', 'Move.']],
+    clauses: [
+      ['The Hider Deck', 'six-card hand limit'], ['Powerups', 'Move.'],
+      ...(packOn
+        ? [[D.label, 'percentage bonuses never compound; time traps go on valid hiding-zone '
+          + 'stations.']]
+        : []),
+    ],
   });
 
   const evening = metrics.D2;
@@ -1329,8 +1376,18 @@ function sectionTactics(report) {
           size: 'l', subHtml: chip(hub.name, 'star'),
         }),
         para('Zones reached only back through the hub cost the seekers the transfer twice.'),
+        // How a trap pays is known from one transcription only, and the tip says so.
+        packOn
+          ? para(`With ${D.label}, a time trap is reported, by one transcription of the card, `
+            + `to pay when the seekers visit or ride through its station. ${hub.name} is where `
+            + 'most routes meet, so a trap there is the likeliest to be sprung. Our call, and '
+            + 'only if it is a valid hiding zone.')
+          : '',
       ),
-      clauses: [['Seeking', 'seekers move on the same transit you do.']],
+      clauses: [
+        ['Seeking', 'seekers move on the same transit you do.'],
+        ...(packOn ? [[D.label, 'time traps go on valid hiding-zone stations.']] : []),
+      ],
     });
   }
 
@@ -1482,6 +1539,9 @@ function sectionMethod(report) {
   const questions = report.questions || [];
   const agency = feed.agencyName || '';
   const tentacleReaches = tentacleReachesMi(questions);
+  const curses = report.curses || [];
+  const nVol1 = curses.filter((c) => c.pack === 'vol1').length;
+  const nBase = curses.filter((c) => c.pack !== 'vol1').length;
 
   const rows = [
     ['Zones scored', esc(num(zones.length))],
@@ -1498,6 +1558,12 @@ function sectionMethod(report) {
     ['Departure', esc(String(opts.departure || '').slice(0, 5))],
     ['Day shown', esc(s4DayLabel(report, s4BestDay(report)))],
     ['Live questions', esc(`${num(s4LiveQuestions(report))} of ${num(questions.length)}`)],
+    // Only when the report holds Expansion Pack Vol. 1 rows: the flag can be on while the
+    // pack's audit failed, and then there is no count to state.
+    ...(nVol1 > 0
+      ? [['Hider deck', esc(`Base + ${EXPANSION_DECK.label} · ${num(nBase)} + ${num(nVol1)} `
+        + 'curses checked')]]
+      : []),
     ['Feed', esc(agency)],
     ['Feed version', esc(p.feedVersion || 'n/a')],
   ];
@@ -1563,6 +1629,10 @@ export function renderStrategy(report) {
       : 'Admin divisions © OpenStreetMap contributors, ODbL'],
     ['map-location-dot', 'Basemap: OpenFreeMap, OpenMapTiles data'],
     ['book', "Rules from Jet Lag: The Game's Hide+Seek rulebook"],
+    ...((rep.opts || {}).expansionVol1
+      ? [['layer-group', `${EXPANSION_DECK.label}: official reference rules and community card `
+        + 'transcriptions']]
+      : []),
   ];
 
   // `href="#strategy"`, not `#top`: `#top` is the report hero and leaving is what it does.

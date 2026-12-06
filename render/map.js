@@ -42,6 +42,7 @@ import {
 } from './verdict.js';
 
 import { S4_STATUS_TAG, S4_STATUS_COUNT, S4_ACTION_TAG } from './deck.js';
+import { EXPANSION_DECK } from '../rules/catalogue.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Presentation constants
@@ -376,6 +377,7 @@ export function s4Tiles(report, dayKey) {
 
   const warned = curses.filter((c) => c.action === 'warn').length;
   const talked = curses.filter((c) => c.action === 'player-choice').length;
+  const nVol1 = curses.filter((c) => c.pack === EXPANSION_DECK.pack).length;
   const unserved = fnum(g('unservedStops'));
   const hpMin = num(size.hidingPeriodMin || 0);
 
@@ -519,6 +521,8 @@ export function s4Tiles(report, dayKey) {
         iconLabel(S4_ACTION_TAG.warn[1], `${num(warned)} ${S4_ACTION_TAG.warn[0]}`),
         iconLabel(S4_ACTION_TAG['player-choice'][1],
           `${num(talked)} ${S4_ACTION_TAG['player-choice'][0]}`),
+        // Only when the audit sent Expansion Pack Vol. 1 rows; the value is unchanged.
+        nVol1 > 0 ? iconLabel('layer-group', `${num(nVol1)} from ${EXPANSION_DECK.short}`) : '',
       ), { className: 'wa-cluster wa-gap-s' }),
     },
   ];

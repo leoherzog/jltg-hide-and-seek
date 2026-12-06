@@ -712,3 +712,489 @@ export function catalogueFor(size) {
   }
   return rows;
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// S3 · EXPANSION PACK VOL. 1 — the optional pack, as data
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Read only on a run with `opts.expansionVol1`. Nothing above this line changes
+// for it: `C()`, `CURSES`, `INTERPRETATIONS` and their assertions are the base
+// game, and this block has its own factory, lists and assertions.
+//
+// The pack touches only the hider deck: 50 curses and 30 other cards, no
+// questions. No official source says "remove this curse when the map lacks X"
+// for any of them, so no row here is tier 1 and every action is this page's
+// call (EXPANSION_INTERPRETATIONS, `vol1_tiers_are_our_call`).
+//
+// No card face is stored. `removalRule` and `test` are our own wording and
+// paraphrase only the one condition that decides the row.
+
+/**
+ * One of the 50 Expansion Pack Vol. 1 curses: a `C()` row plus the pack tag and
+ * two flags the base deck has no need of.
+ * @param {string} id
+ * @param {string} name
+ * @param {2|3|4} tier                same meanings as the base deck; never 1
+ * @param {string|null} predicateKey  curse-predicate key, or null
+ * @param {string} removalRule        plain words, printed folded under the row
+ * @param {string} [test]             at most 8 words on tier 2; '' otherwise
+ * @param {{spending?: boolean, minSeekers?: number}} [flags]
+ */
+function CX(id, name, tier, predicateKey, removalRule, test = '', flags = {}) {
+  return Object.freeze({
+    id,
+    name,
+    tier,
+    predicateKey,
+    removalRule,
+    test,
+    pack: 'vol1',
+    spending: flags.spending === true,
+    minSeekers: flags.minSeekers === 2 ? 2 : 1,
+  });
+}
+
+// "At least this far from the hider" casting costs, [small, medium, large], both printed twins.
+// The audit takes the SMALLER in metres. Long Shot is deliberately absent: its cost is a maximum.
+// Source: community transcriptions, both families agree; none of the four is officially clarified.
+export const EXPANSION_DISTANCE_GATES = Object.freeze({
+  blind_wanderer: Object.freeze({ mi: Object.freeze([2, 6, 20]), km: Object.freeze([4, 12, 30]) }),
+  freewheeler: Object.freeze({ mi: Object.freeze([2, 5, 50]), km: Object.freeze([4, 8, 80]) }),
+  landline: Object.freeze({ mi: Object.freeze([2, 5, 50]), km: Object.freeze([4, 8, 80]) }),
+  plagued_word: Object.freeze({ mi: Object.freeze([1, 3, 25]), km: Object.freeze([2, 6, 40]) }),
+});
+// Resolved gate in metres (printed as): blind_wanderer 3218.688 ('2 mi') / 9656.064 ('6 mi') /
+// 30000 ('30 km'); freewheeler, landline 3218.688 ('2 mi') / 8000 ('8 km') / 80000 ('80 km');
+// plagued_word 1609.344 ('1 mi') / 4828.032 ('3 mi') / 40000 ('40 km').
+
+/** A gate at or over this share of the map's reach is flagged, never removed. Our call
+ *  (interpretation vol1_distance_gates), separate from the thermometer's constant. */
+export const VOL1_GATE_RARE_SHARE = 0.7;
+
+/** Every non-null EXPANSION_CURSES predicateKey; audit.js asserts each has printed words. */
+const EXPANSION_PREDICATE_KEYS = Object.freeze(['animal_habitat', 'commercial_airport',
+  'distance_gate', 'grocery', 'museum', 'shop', 'water_or_coast']);
+
+// Order: tier 2, tier 3, tier 4, alphabetical by id inside each.
+export const EXPANSION_CURSES = Object.freeze([
+  // ── tier 2 · a casting distance the map's own geometry can make impossible ──
+  CX('blind_wanderer', 'Curse of the Blind Wanderer', 2, 'distance_gate',
+    'Castable only while the seekers are at least a set distance from the hider, so a map ' +
+    'with no two points that far apart can never pay the cost.',
+    'needs a wide enough map'),
+  CX('freewheeler', 'Curse of the Freewheeler', 2, 'distance_gate',
+    'Castable only while the seekers are far from the hider, and its Large-game distance ' +
+    'needs a very large map. Removed only when no two points on the map are that far apart.',
+    'needs a wide enough map'),
+  CX('landline', 'Curse of the Landline', 2, 'distance_gate',
+    "Shares Freewheeler's casting distance, so it leaves the deck on the same maps. Once " +
+    "cast it needs wall outlets the seekers can reach, which nothing here measures.",
+    'needs a wide enough map'),
+  CX('plagued_word', 'Curse of the Plagued Word', 2, 'distance_gate',
+    'Castable only while the seekers are at least a set distance from the hider; a map with ' +
+    'no two points that far apart can never pay it.',
+    'needs a wide enough map'),
+
+  // ── tier 3 · map-dependent, warn only, never auto-removed ─────────────────
+  CX('anonymous_benefactor', 'Curse of the Anonymous Benefactor', 3, null,
+    'Both sides give away a unit of cash and need a passer-by to take it. Foot traffic is ' +
+    'not measured here, and the money puts it on the no-spending switch.',
+    '', { spending: true }),
+  CX('archaeologist', 'Curse of the Archaeologist', 3, null,
+    'Both sides need a structure whose age someone can source. Building ages are not in the ' +
+    'map files, so judge your own area.'),
+  CX('bargain_hunter', 'Curse of the Bargain Hunter', 3, 'shop',
+    'Both sides need a written discount found in person. Shops are the signal, but a zero ' +
+    'does not prove no written discount exists, so it only flags it.'),
+  CX('curious_explorer', 'Curse of the Curious Explorer', 3, 'museum',
+    'Castable only while the seekers are near a museum that is staying open. Only named ' +
+    'museums on OpenStreetMap are counted and one just past the border still pays the cost, ' +
+    'so a zero only flags it. Opening hours are not checked.'),
+  CX('grass_toucher', 'Curse of the Grass-Toucher', 3, 'animal_habitat',
+    'Both sides need ground well away from any named street. Nothing in the map files ' +
+    'measures that, so green cover stands in; the count is a hint, never a verdict.'),
+  CX('hide_and_seek_ception', 'Curse of the Hide-And-Seek-Ception', 3, null,
+    'One seeker hides from the others, so it takes at least two, and it is castable only ' +
+    'while the seekers are well away from every station. Station spacing is not tested ' +
+    'against the card.',
+    '', { minSeekers: 2 }),
+  CX('planespotter', 'Curse of the Planespotter', 3, 'commercial_airport',
+    'Castable only while the seekers are within reach of a commercial airport, and that ' +
+    'reach is wide enough to cross the border. An airport just outside the map still counts ' +
+    'for the card, so a zero only flags it.'),
+  CX('pomologist', 'Curse of the Pomologist', 3, 'grocery',
+    'The seekers have to find the same kind of fruit. Grocery stores are the signal, and ' +
+    'nothing has to be bought.'),
+  CX('post_office', 'Curse of the Post Office', 3, null,
+    'Castable only while the seekers are near an open post office, and the next question ' +
+    'then goes by post, which costs postage. Post offices are not in the map files, so ' +
+    'check your map app.',
+    '', { spending: true }),
+  CX('queue', 'Curse of the Queue', 3, null,
+    'Both sides need a real line of people to stand in. Crowds are not mapped, so judge how ' +
+    'busy your area will be.'),
+  CX('quill', 'Curse of the Quill', 3, null,
+    'Castable only while the seekers are away from stations; they then need handwritten ' +
+    'letters found in the wild. Nothing mapped says where those are.'),
+  CX('seabird', 'Curse of the Seabird', 3, 'water_or_coast',
+    'Castable only while the seekers are near water, natural or man-made, that the map ' +
+    'shows. The count covers lakes, reservoirs, rivers, canals and coast; water just past ' +
+    'the border also pays the cost, so a zero only flags it.'),
+  CX('shrewd_critic', 'Curse of the Shrewd Critic', 3, null,
+    'Runs on Google Maps star ratings, which this tool does not read. It bites hardest ' +
+    'where well-rated places are sparse.'),
+
+  // ── tier 4 · not map-contingent at all ───────────────────────────────────
+  CX('chasm', 'Curse of the Chasm', 4, null,
+    'Needs a die, which belongs in the what-to-pack list.'),
+  CX('clone', 'Curse of the Clone', 4, null, ''),
+  CX('data_leak', 'Curse of the Data Leak', 4, null, ''),
+  CX('divine_blessing', 'Curse of the Divine Blessing', 4, null, ''),
+  CX('empty_mind', 'Curse of the Empty Mind', 4, null,
+    'It is played the moment it is drawn and never sits in the hand.'),
+  CX('express_route', 'Curse of the Express Route', 4, null,
+    "This page's sources disagree on what it costs above a Small game, so go by your own " +
+    "card. Nothing here depends on the cost."),
+  CX('featherless_flight', 'Curse of Featherless Flight', 4, null,
+    'Needs paper, which belongs in the what-to-pack list.'),
+  CX('five_minute_king', 'Curse of the 5-Minute King', 4, null,
+    'Its cost names five-minute time bonuses, and what that means outside a Large game is ' +
+    'not settled. Agree a reading before you shuffle.'),
+  CX('gilded_inquiry', 'Curse of the Gilded Inquiry', 4, null, ''),
+  CX('impenetrable_fog', 'Curse of the Impenetrable Fog', 4, null,
+    'Needs a die and crossings of named streets or paths; its cost is a die roll no map ' +
+    'blocks.'),
+  CX('long_shot', 'Curse of the Long Shot', 4, null,
+    'Its distance is a maximum, which the seekers reach as they close in, so no map rules ' +
+    'it out.'),
+  CX('mind_meld', 'Curse of the Mind Meld', 4, null,
+    'Takes two seekers to play at all. Player count is not part of the map.',
+    '', { minSeekers: 2 }),
+  CX('non_dominant_hand', 'Curse of the Non-Dominant Hand', 4, null, ''),
+  CX('okaihau_express', 'Curse of the Okaihau Express', 4, null, ''),
+  CX('open_mind', 'Curse of the Open Mind', 4, null,
+    'It lifts the hand limit, which is why the hand-limit house rule quotes no maximum.'),
+  CX('oracle', 'Curse of the Oracle', 4, null,
+    'Needs a coin to flip.'),
+  CX('passenger_princess', 'Curse of the Passenger Princess', 4, null,
+    "The pack's own rules bar it with a single seeker. Player count is not part of the map.",
+    '', { minSeekers: 2 }),
+  CX('pong_champion', 'Curse of the Pong Champion', 4, null,
+    'Needs a die and a cup-sized container.'),
+  CX('prophet', 'Curse of the Prophet', 4, null, ''),
+  CX('prosperous_home', 'Curse of the Prosperous Home', 4, null,
+    'It widens the hiding zone, so redraw the circle when it is cast; the zone numbers on ' +
+    'this page are for the printed radius.'),
+  CX('rewind', 'Curse of the Rewind', 4, null,
+    'The hider has to note where each question was asked.'),
+  CX('runner', 'Curse of the Runner', 4, null, ''),
+  CX('seventh_seal', 'Curse of the Seventh Seal', 4, null, ''),
+  CX('shark', 'Curse of the Shark', 4, null, ''),
+  CX('sniper', 'Curse of the Sniper', 4, null,
+    'If the seekers fail it the hand limit goes, which is why the hand-limit house rule ' +
+    'quotes no maximum.'),
+  CX('soothsayer', 'Curse of the Soothsayer', 4, null, ''),
+  CX('strider', 'Curse of the Strider', 4, null, ''),
+  CX('strongman', 'Curse of the Strongman', 4, null, ''),
+  CX('tiny_home', 'Curse of the Tiny Home', 4, null,
+    'It halves the hiding zone, and it cannot be cast from outside the smaller circle.'),
+  CX('trickster', 'Curse of the Trickster', 4, null, ''),
+  CX('untethered_spirit', 'Curse of the Untethered Spirit', 4, null,
+    'Its casting cost is transcribed without an explanation. Agree what it means before you ' +
+    'shuffle.'),
+  CX('void', 'Curse of the Void', 4, null,
+    'Needs a die, which belongs in the what-to-pack list.'),
+  CX('zipped_lip', 'Curse of the Zipped Lip', 4, null,
+    'It limits how seekers talk to each other, so it does nothing with one seeker.',
+    '', { minSeekers: 2 }),
+]);
+
+// Expansion Pack Vol. 1 as counts. The ON-only house rules (rules/score.js) and the guide
+// (render/strategy.js) read every pack number from here and print it through lib/core.js
+// num() / pct(); no renderer adds, divides or hard-codes one. No card face is stored.
+//
+// SOURCES AND CONFIDENCE
+//   added.total 80                     host post (read only as a search snippet) and the community
+//                                      breakdown, consistent with the store listing's 95 cards
+//                                      = 80 + 14 alternate-unit twins + 1 rules card. MEDIUM-HIGH.
+//   added.curse 50                     second store listing and host post (both seen as search
+//                                      snippets); matched by community box inventories. HIGH.
+//   curseSources 30 / 20               30 curses are clarified on the official reference-rules page;
+//                                      20 are known only from community transcriptions. HIGH (count).
+//   other added.* counts, powerups[].count, percentBonuses[].count, twinCurseIds
+//                                      ONE community spreadsheet (and its copies) plus a box
+//                                      inventory that may share its data. The second curse
+//                                      transcription covers curses only, so these are NOT
+//                                      two-family values. MEDIUM, not official.
+//   percentBonuses[].share             same community sources; the scoring RULE is official. MEDIUM.
+//   powerups draw2_expand2.expandBy 2  official (it raises the hand limit by two). HIGH.
+//   base.curse 24                      asserted against CURSES. base.total 100, timeBonus 55,
+//                                      powerup 21: community counts of the base box; the repo's
+//                                      rulebook files print no per-type counts. MEDIUM.
+//   baseHand                           GUIDE.md (six-card hand) and HIDING.md (Draw 1, Expand 1).
+//   rulebookShare                      HIDING.md, Customizing Your Deck: about half time bonuses,
+//                                      a quarter powerups, a quarter curses.
+//   handLimitLifters                   Open Mind: community transcriptions only (not among the 30).
+//                                      Sniper: officially clarified card, but the hand-limit effect
+//                                      itself is from the transcriptions.
+//   unsettledAboveSmall                Express Route: the two transcriptions agree on the Small cost
+//                                      and disagree on Medium and Large.
+//   DELIBERATELY ABSENT                the fixed black bonus's minutes (its Small value is suspect);
+//                                      a time trap's growth figures (one transcription); the Express
+//                                      Route cost; any effect for Discard Me or Nothing (one
+//                                      transcription each; not modelled).
+const VOL1_BASE = Object.freeze({ total: 100, timeBonus: 55, powerup: 21, curse: 24 });
+const VOL1_ADDED = Object.freeze({
+  total: 80, curse: 50, timeBonusFixed: 4, timeBonusPercent: 8, timeTrap: 5, powerup: 8, nothing: 5,
+});
+const VOL1_POOL = Object.freeze({
+  total: VOL1_BASE.total + VOL1_ADDED.total,   // 180
+  curse: VOL1_BASE.curse + VOL1_ADDED.curse,   // 74
+});
+export const EXPANSION_DECK = Object.freeze({
+  pack: 'vol1',
+  label: 'Expansion Pack Vol. 1',
+  short: 'Vol. 1',
+  base: VOL1_BASE,
+  added: VOL1_ADDED,
+  pool: VOL1_POOL,
+  // Curses as a share of everything shuffled together, a fraction for pct(). Data, so no
+  // renderer divides. Time traps and Nothing are not bucketed: doing so is a fan convention.
+  poolCurseShare: VOL1_POOL.curse / VOL1_POOL.total,   // pct(x, 0) → '41%'
+  rulebookShare: Object.freeze({ timeBonus: 0.5, powerup: 0.25, curse: 0.25 }),
+  curseSources: Object.freeze({ official: 30, community: 20 }),
+  // Curses printed as an imperial card AND a metric card. A deck holds only ONE of the two
+  // cards for each curse (the one in the group's units), never both. Sorted ids.
+  twinCurseIds: Object.freeze([
+    'blind_wanderer', 'curious_explorer', 'freewheeler', 'grass_toucher', 'hide_and_seek_ception',
+    'landline', 'long_shot', 'plagued_word', 'planespotter', 'pong_champion', 'post_office',
+    'quill', 'seabird', 'shrewd_critic',
+  ]),
+  percentBonuses: Object.freeze([
+    Object.freeze({ share: 0.05, count: 4 }),
+    Object.freeze({ share: 0.10, count: 4 }),
+  ]),
+  powerups: Object.freeze([
+    Object.freeze({ key: 'discard3_draw4', name: 'Discard 3, Draw 4', count: 4, expandBy: 0 }),
+    Object.freeze({ key: 'draw2_expand2', name: 'Draw 2, Expand 2', count: 2, expandBy: 2 }),
+    // Effect known from one transcription; not modelled.
+    Object.freeze({ key: 'discard_me', name: 'Discard Me', count: 2, expandBy: 0 }),
+  ]),
+  baseHand: Object.freeze({ limit: 6, expandName: 'Draw 1, Expand 1', expandBy: 1 }),
+  handLimitLifters: Object.freeze(['open_mind', 'sniper']),
+  timeTrap: Object.freeze({ count: 5 }),
+  unsettledCurseIds: Object.freeze(['express_route', 'five_minute_king', 'untethered_spirit']),
+  // Unsettled only above a Small game: no chip and no house-rule mention on a Small run.
+  unsettledAboveSmall: Object.freeze(['express_route']),
+});
+
+// Where the pack's sources are silent, thin or disagree and this code decides. Appended to
+// INTERPRETATIONS by `buildProvenance` only on a run with the pack on; same row shape and
+// the same lead rule. Declared after the constants its `data` quotes.
+export const EXPANSION_INTERPRETATIONS = Object.freeze([
+  { id: 'vol1_sources', lead: 'Where Vol. 1 values come from',
+    affects: Object.freeze(['every Expansion Pack Vol. 1 row', 'the hider deck']),
+    text: 'No official source prints the Expansion Pack Vol. 1 card faces. The official reference ' +
+          'rules clarify 30 of its 50 curses and define its two new card types, and say that Draw 2, ' +
+          'Expand 2 raises the hand limit by two. The 50 curses and the 80 new cards are the ' +
+          'publisher\'s own figures, seen here only in search snippets. The other 20 curses, and ' +
+          'every curse cost, distance and duration, come from two players\' transcriptions of the ' +
+          'printed cards; a value is used only where the two agree, and whether they are ' +
+          'independent is not proven. Card counts by type and the percentage values come from one ' +
+          'community spreadsheet and box inventories that may share its data. This page stores no ' +
+          'card text: each row paraphrases the one condition that decides it.',
+    data: Object.freeze({ curses: 50, officiallyClarified: 30, communityOnly: 20, addedCards: 80 }) },
+  { id: 'vol1_tiers_are_our_call', lead: 'No official removals for Vol. 1',
+    affects: Object.freeze(['archaeologist', 'queue', 'quill', 'shrewd_critic',
+      'every Expansion Pack Vol. 1 action']),
+    text: 'The base rulebook names four curses to take out under stated conditions: no bridges, ' +
+          'poor Street View coverage, or a game where nobody wants to spend money. Expansion Pack ' +
+          'Vol. 1 has no such line for any curse, so no expansion curse is tier 1 and every ' +
+          'take-it-out or flag on an expansion row is this page\'s judgement. A curse whose need is ' +
+          'real but unmapped (building ages, handwriting, queues, star ratings, post offices, ' +
+          'passers-by and cash) is listed as tier 3 with no count, never given an invented one. ' +
+          'Tier 3 also holds a row that is not geography, as the base game\'s Labyrinth is; ' +
+          'Anonymous Benefactor sits there so the no-spending switch can reach it.' },
+  { id: 'vol1_distance_gates', lead: 'Casting distances against the map',
+    affects: Object.freeze(['blind_wanderer', 'freewheeler', 'landline', 'plagued_word']),
+    text: 'Four Expansion Pack Vol. 1 curses can be cast only while the seekers are at least a ' +
+          'printed distance from the hider. Each ships as a mile card and a kilometre card whose ' +
+          'distances are not exact conversions, so the shorter of the two is used. The curse is ' +
+          'removed only when that distance exceeds the farthest apart the two sides can be on this ' +
+          'map: the stations\' diameter plus one hiding-zone radius at each end, or the border\'s ' +
+          'diagonal plus one hiding-zone radius where that is longer. This assumes both sides stay ' +
+          'inside the border, as the thermometer row does; the rulebook says so only for the hider. ' +
+          'With no border box the distance is not checked and nothing is removed. A curse is ' +
+          'flagged, not removed, at 0.7 of that reach or more, because then only near-opposite ' +
+          'ends of the map qualify. That share is our threshold, not a rule, and the distances ' +
+          'themselves are known only from players\' transcriptions.',
+    data: Object.freeze({ rareShare: VOL1_GATE_RARE_SHARE, zoneRadiiAllowed: 2,
+      gates: EXPANSION_DISTANCE_GATES }) },
+  { id: 'vol1_counts_warn_only', lead: 'Vol. 1 map counts only warn',
+    affects: Object.freeze(['bargain_hunter', 'curious_explorer', 'grass_toucher', 'planespotter',
+      'pomologist', 'seabird']),
+    text: 'Six Expansion Pack Vol. 1 curses read an OpenStreetMap count, and none is removed on a ' +
+          'zero, because none of those zeros proves the card uncastable. The rulebook states that ' +
+          'places outside the map do not exist in its sections on answering questions; this page ' +
+          'does not stretch that to these casting costs, so a museum, an airport or water just ' +
+          'past the border can still pay one. This narrows the border rule for these six rows ' +
+          'only: base rows, Water Weight included, keep the stricter reading. Museums are counted ' +
+          'only when named, and a map app may call more places a museum. Seabird accepts any ' +
+          'natural or man-made water the map shows, which is wider than the count. Shops, ' +
+          'groceries and green cover are stand-ins for discounts, fruit and ground away from named ' +
+          'streets, not gates. The green-cover count is the base game\'s animal-habitat count, ' +
+          'which also takes in named water, so it can read above zero where no green space is ' +
+          'mapped.' },
+  { id: 'vol1_spending_curses', lead: 'Two Vol. 1 curses cost money',
+    affects: Object.freeze(['anonymous_benefactor', 'post_office']),
+    text: 'Two Expansion Pack Vol. 1 curses cost money. Post Office makes the seekers pay postage, ' +
+          'and Anonymous Benefactor makes both sides give away a unit of cash. The pack flags ' +
+          'neither, so they join the base game\'s no-spending switch as this page\'s call. Curses ' +
+          'that only ask the seekers to find or visit something (a discount, a fruit, a museum, a ' +
+          'well-rated place) are not counted as spending; a museum that charges entry can be ' +
+          'waited out at its door.' },
+  { id: 'vol1_two_seekers_reading', lead: 'Four curses need two seekers',
+    affects: Object.freeze(['hide_and_seek_ception', 'mind_meld', 'passenger_princess', 'zipped_lip']),
+    text: 'The Expansion Pack Vol. 1 rules bar Passenger Princess with a single seeker. ' +
+          'Hide-And-Seek-Ception, Mind Meld and Zipped Lip carry no such line, but each has one ' +
+          'seeker act on or with another, so this page reads them the same way. Player count is not ' +
+          'a property of the map, so none is removed: a house rule lists them instead.' },
+  { id: 'vol1_unsettled_costs', lead: 'Three Vol. 1 costs are unsettled',
+    affects: Object.freeze(['express_route', 'five_minute_king', 'untethered_spirit']),
+    text: 'Three Expansion Pack Vol. 1 casting costs are not settled. Express Route: the two ' +
+          'transcriptions agree on its cost in a Small game and disagree in Medium and Large ' +
+          'games, so this page prints no cost and your own card decides. Untethered Spirit: its ' +
+          'cost is transcribed without any explanation of what it means. 5-Minute King: its cost ' +
+          'names five-minute time bonuses, and what that means outside a Large game is unknown. ' +
+          'Rewind is not on this list: its cost wording reads oddly, but both transcriptions match ' +
+          'and it only needs the group to agree when it applies. No verdict on this page depends ' +
+          'on any of these; agree a reading at the table.' },
+  { id: 'vol1_full_pool', lead: 'Full pool, not a built deck',
+    affects: Object.freeze(['the deck-mix house rule', 'the guide\'s deck tip']),
+    text: 'Expansion Pack Vol. 1 is sold as a deck-customising kit but publishes no procedure for ' +
+          'mixing it into the base deck. This page counts all 80 playable expansion cards added to ' +
+          'the 100-card base deck, with only one unit version of each of the 14 twinned curses, and ' +
+          'compares that 180-card pool with the base rulebook\'s suggested mix. The per-type counts ' +
+          'for both boxes come from community inventories, not from an official list.',
+    data: Object.freeze({ baseCards: 100, addedCards: 80, poolCards: 180, twinCurses: 14 }) },
+  { id: 'vol1_trap_details', lead: 'Time-trap details partly unconfirmed',
+    affects: Object.freeze(['the time-trap house rule', 'the guide\'s hub tip']),
+    text: 'Officially an Expansion Pack Vol. 1 time trap goes on a transit station that is a valid ' +
+          'hiding zone, leaves the hand when placed, and adds its time at once. That its location ' +
+          'is announced, that it grows over time, and that it pays when the seekers visit or ride ' +
+          'through come from one transcription of the card; the official photo shows that ' +
+          'structure but no numbers, so this page prints none. The guide\'s advice to trap the ' +
+          'station most routes pass through is our inference from the hub share, not a rule.' },
+].map(Object.freeze));
+
+// ── shape assertions for the pack; the base ones above stay literal ───────────
+
+/** House-rule ids of rules/score.js that an interpretation id must never equal. */
+const VOL1_HOUSE_RULE_IDS = Object.freeze(['hand_limit', 'no_spending_toggle',
+  'vol1_deck_mix', 'vol1_percent_bonuses', 'vol1_time_traps', 'vol1_two_seekers',
+  'vol1_unsettled_cards']);
+
+{
+  const ids = EXPANSION_CURSES.map((c) => c.id);
+  const idSet = new Set(ids);
+  const interpIds = EXPANSION_INTERPRETATIONS.map((r) => r.id);
+  const sortedIds = (rows) => rows.map((c) => c.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  assert(EXPANSION_CURSES.length === 50,
+    `Vol. 1 curse list is ${EXPANSION_CURSES.length}, expected 50`);
+  assert(idSet.size === 50, 'duplicate Vol. 1 curse id');
+  const taken = new Set([...CURSES.map((c) => c.id), ...QUESTIONS.map((q) => q.id),
+    ...INTERPRETATIONS.map((r) => r.id), ...interpIds]);
+  for (const id of ids) {
+    assert(/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(id), `Vol. 1 curse id ${id} is not snake_case`);
+    assert(!taken.has(id), `Vol. 1 curse id ${id} collides with a base or interpretation id`);
+  }
+  // Keeps the unconditional CURSE_NAME widening in rules/score.js safe with the pack off.
+  for (const row of INTERPRETATIONS) {
+    assert(!row.affects.some((a) => idSet.has(a)),
+      `base interpretation ${row.id} names a Vol. 1 curse id`);
+  }
+  assert(new Set(CURSES.concat(EXPANSION_CURSES).map((c) => c.name)).size === 74,
+    'curse names are not unique across the base deck and Vol. 1');
+  assert(
+    same(sortedCounts(EXPANSION_CURSES.map((c) => c.tier)), [[2, 4], [3, 13], [4, 33]]),
+    'Vol. 1 curse tier counts moved',
+  );
+  for (const c of EXPANSION_CURSES) {
+    assert(c.tier <= 2 ? c.test !== '' && wordCount(c.test) <= 8 : c.test === '',
+      `Vol. 1 curse ${c.id} test must be 1–8 words on tier 2 and empty otherwise`);
+    assert(c.predicateKey === null || EXPANSION_PREDICATE_KEYS.includes(c.predicateKey),
+      `Vol. 1 curse ${c.id} has an unknown predicate key`);
+    assert(c.pack === 'vol1' && typeof c.spending === 'boolean'
+      && (c.minSeekers === 1 || c.minSeekers === 2), `Vol. 1 curse ${c.id} flags are malformed`);
+  }
+  assert(same(sortedIds(EXPANSION_CURSES.filter((c) => c.spending)),
+    ['anonymous_benefactor', 'post_office']), 'Vol. 1 spending curses moved');
+  assert(same(sortedIds(EXPANSION_CURSES.filter((c) => c.minSeekers === 2)),
+    ['hide_and_seek_ception', 'mind_meld', 'passenger_princess', 'zipped_lip']),
+  'Vol. 1 two-seeker curses moved');
+  assert(same(Object.keys(EXPANSION_DISTANCE_GATES),
+    sortedIds(EXPANSION_CURSES.filter((c) => c.predicateKey === 'distance_gate'))),
+  'EXPANSION_DISTANCE_GATES does not match the distance-gated curses');
+  for (const g of Object.values(EXPANSION_DISTANCE_GATES)) {
+    assert(g.mi.length === 3 && g.km.length === 3
+      && [...g.mi, ...g.km].every((v) => Number.isFinite(v) && v > 0),
+    'a Vol. 1 distance gate needs three positive values per unit');
+  }
+  assert(VOL1_GATE_RARE_SHARE > 0 && VOL1_GATE_RARE_SHARE < 1, 'VOL1_GATE_RARE_SHARE out of range');
+
+  // ── the deck's own arithmetic ──
+  const D = EXPANSION_DECK;
+  const sum = (rows) => rows.reduce((n, r) => n + r.count, 0);
+  assert(D.base.timeBonus + D.base.powerup + D.base.curse === D.base.total,
+    'Vol. 1 base deck counts do not add up');
+  assert(D.added.curse + D.added.timeBonusFixed + D.added.timeBonusPercent + D.added.timeTrap
+    + D.added.powerup + D.added.nothing === D.added.total, 'Vol. 1 added counts do not add up');
+  assert(D.base.curse === CURSES.length, 'EXPANSION_DECK.base.curse is not the base curse deck');
+  assert(D.added.curse === EXPANSION_CURSES.length, 'EXPANSION_DECK.added.curse is not the pack');
+  assert(D.curseSources.official + D.curseSources.community === D.added.curse,
+    'Vol. 1 curse sources do not add up');
+  assert(D.pool.total === D.base.total + D.added.total && D.pool.total === 180
+    && D.pool.curse === D.base.curse + D.added.curse && D.pool.curse === 74,
+  'Vol. 1 pool counts moved');
+  assert(D.poolCurseShare === D.pool.curse / D.pool.total, 'Vol. 1 pool curse share drifted');
+  assert(sum(D.powerups) === D.added.powerup, 'Vol. 1 powerup counts do not add up');
+  assert(sum(D.percentBonuses) === D.added.timeBonusPercent,
+    'Vol. 1 percentage bonus counts do not add up');
+  assert(D.timeTrap.count === D.added.timeTrap, 'Vol. 1 time trap count drifted');
+  assert(D.twinCurseIds.length === 14 && new Set(D.twinCurseIds).size === 14
+    && same(D.twinCurseIds, [...D.twinCurseIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+    && D.twinCurseIds.every((id) => idSet.has(id)), 'Vol. 1 twin curse list is malformed');
+  assert(Object.keys(EXPANSION_DISTANCE_GATES).every((id) => D.twinCurseIds.includes(id)),
+    'every distance-gated Vol. 1 curse is a twin');
+  assert([...D.unsettledCurseIds, ...D.handLimitLifters].every((id) => idSet.has(id)),
+    'EXPANSION_DECK names a curse that is not in the pack');
+  assert(D.unsettledAboveSmall.every((id) => D.unsettledCurseIds.includes(id)),
+    'unsettledAboveSmall must be a subset of unsettledCurseIds');
+
+  // ── the pack's interpretations ──
+  const baseInterp = new Set(INTERPRETATIONS.map((r) => r.id));
+  assert(new Set(interpIds).size === interpIds.length, 'duplicate Vol. 1 interpretation id');
+  for (const row of EXPANSION_INTERPRETATIONS) {
+    assert(!baseInterp.has(row.id) && !VOL1_HOUSE_RULE_IDS.includes(row.id),
+      `Vol. 1 interpretation ${row.id} collides with a base interpretation or a house rule`);
+    assert(typeof row.lead === 'string' && row.lead !== '' && wordCount(row.lead) <= 6
+      && !row.lead.endsWith('.'),
+    `interpretation ${row.id} lead must be 1–6 words with no trailing period`);
+    for (const digits of row.lead.match(/\d+/g) || []) {
+      assert(row.text.includes(digits), `interpretation ${row.id} lead quotes a number its text lacks`);
+    }
+  }
+  const textOf = (id) => EXPANSION_INTERPRETATIONS.find((r) => r.id === id).text;
+  for (const [id, values] of [
+    ['vol1_sources', [D.curseSources.official, D.added.curse, D.curseSources.community,
+      D.added.total]],
+    ['vol1_full_pool', [D.added.total, D.base.total, D.pool.total, D.twinCurseIds.length]],
+    ['vol1_distance_gates', [VOL1_GATE_RARE_SHARE]],
+  ]) {
+    for (const v of values) {
+      assert(textOf(id).includes(String(v)), `interpretation ${id} no longer quotes ${v}`);
+    }
+  }
+}

@@ -17,7 +17,9 @@ import { readFile } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import process from 'node:process';
 
-import { collectGeodata } from '../../osm/geodata.js';
+import {
+  collectGeodata, GEO_CATEGORIES, CURSE_PREDICATE_SELECTORS, EXPANSION_CURSE_PREDICATE_MAP,
+} from '../../osm/geodata.js';
 import { openWorld, worldStatsLine, worldCount } from '../../osm/worldfile.js';
 import { FlatGeobufReader } from '../../osm/flatgeobuf.js';
 import { Projection } from '../../lib/geo.js';
@@ -458,6 +460,201 @@ if (degraded) {
     (degraded.pois.park || []).length === 2);
 }
 suppressed.delete('density.fgb');
+
+// Expansion Pack Vol. 1 (`opts.expansionVol1`). OFF, false or absent, must be the base
+// game to the byte: the same GeoData, log and requests. ON may only ADD Vol. 1 curse ids
+// to `curseCounts` and predicates to the `curse-audit` row, read from data already in
+// hand, so it costs no request either. Each Vol. 1 id is checked against its source
+// wherever this world ships the layer; where it does not, the id must be ABSENT (never a
+// fabricated 0) and the value check is skipped with a note.
+{
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const runWith = async (opts) => {
+    const lines = [];
+    const requests0 = rangeRequests;
+    const bytes0 = bytesServed;
+    const out = await collectGeodata(
+      await openWorld(baseUrl), opts, border, zones, proj, radiusM,
+      { onProgress: () => {}, onLog: (level, message) => lines.push(`${level}: ${message}`) },
+    );
+    return {
+      out, lines, requests: rangeRequests - requests0, bytes: bytesServed - bytes0,
+    };
+  };
+  const auditRow = (g) => g.queries.find((q) => q.key === 'curse-audit');
+  // The `curse-audit` selector is `key: selector; key: selector`, split the way
+  // render/deck.js folds it.
+  const predicates = (selector) => selector.split('; ').map((p) => {
+    const i = p.indexOf(': ');
+    return i < 0 ? [p, ''] : [p.slice(0, i), p.slice(i + 2)];
+  });
+  const withBbox = (sel) => sel.split('{{bbox}}').join(bbox.map((v) => v.toFixed(6)).join(','));
+  // GeoData minus the two places ON is allowed to differ.
+  const rest = (g) => JSON.stringify({
+    ...g,
+    curseCounts: null,
+    queries: g.queries.filter((q) => q.key !== 'curse-audit'),
+  });
+
+  let plain;
+  let off;
+  let on;
+  try {
+    plain = await runWith({});
+    off = await runWith({ expansionVol1: false });
+    on = await runWith({ expansionVol1: true });
+  } catch (err) {
+    failures.push(`Vol. 1: a collectGeodata run threw: ${err && err.message}`);
+  }
+
+  if (plain && off && on) {
+    // OFF: identical to a run that never names the option.
+    check('Vol. 1 OFF: curseCounts keys unchanged, in order',
+      JSON.stringify(Object.keys(off.out.curseCounts))
+        === JSON.stringify(Object.keys(plain.out.curseCounts)),
+      `${Object.keys(off.out.curseCounts).join(',')} vs `
+      + `${Object.keys(plain.out.curseCounts).join(',')}`);
+    check('Vol. 1 OFF: curseCounts values unchanged',
+      JSON.stringify(off.out.curseCounts) === JSON.stringify(plain.out.curseCounts));
+    check('Vol. 1 OFF: the curse-audit row (selector and count) is unchanged',
+      auditRow(off.out) !== undefined
+      && JSON.stringify(auditRow(off.out)) === JSON.stringify(auditRow(plain.out)),
+      JSON.stringify(auditRow(off.out)));
+    // Against the base table itself, so a leak that also reaches the no-option run is caught.
+    check('Vol. 1 OFF: the curse-audit selector is exactly the base predicate list',
+      auditRow(off.out) !== undefined && auditRow(off.out).selector === CURSE_PREDICATE_SELECTORS
+        .map(([k, sel]) => `${k}: ${withBbox(sel)}`).join('; '),
+      JSON.stringify(predicates((auditRow(off.out) || { selector: '' }).selector).map(([k]) => k)));
+    check('Vol. 1 OFF: the whole GeoData is byte-identical',
+      JSON.stringify(off.out) === JSON.stringify(plain.out));
+    check('Vol. 1 OFF: the log is identical',
+      JSON.stringify(off.lines) === JSON.stringify(plain.lines),
+      `${off.lines.length} vs ${plain.lines.length} lines`);
+    check('Vol. 1 OFF: the request stream is identical (count and bytes)',
+      off.requests === plain.requests && off.bytes === plain.bytes,
+      `${off.requests}/${off.bytes} vs ${plain.requests}/${plain.bytes}`);
+    check('Vol. 1 OFF: no Vol. 1 id leaks into curseCounts',
+      !EXPANSION_CURSE_PREDICATE_MAP.some(([id]) => has(off.out.curseCounts, id)),
+      Object.keys(off.out.curseCounts).join(','));
+
+    // ON: no new request, no new log line, nothing outside the two gated places moves.
+    check('Vol. 1 ON: zero new requests (count and bytes)',
+      on.requests === off.requests && on.bytes === off.bytes,
+      `${on.requests}/${on.bytes} vs ${off.requests}/${off.bytes}`);
+    check('Vol. 1 ON: no new log line',
+      JSON.stringify(on.lines) === JSON.stringify(off.lines),
+      on.lines.filter((l) => !off.lines.includes(l)).join(' | '));
+    check('Vol. 1 ON: everything but curseCounts and the curse-audit row equals OFF',
+      rest(on.out) === rest(off.out));
+
+    // ON: every base count kept, in the same order, with the same value.
+    const offKeys = Object.keys(off.out.curseCounts);
+    const onKeys = Object.keys(on.out.curseCounts);
+    const vol1Ids = EXPANSION_CURSE_PREDICATE_MAP.map(([id]) => id);
+    check('Vol. 1 ON: every base curse count is unchanged',
+      offKeys.every((k) => on.out.curseCounts[k] === off.out.curseCounts[k]),
+      offKeys.filter((k) => on.out.curseCounts[k] !== off.out.curseCounts[k]).join(','));
+    check('Vol. 1 ON: the base keys keep their order',
+      JSON.stringify(onKeys.filter((k) => !vol1Ids.includes(k))) === JSON.stringify(offKeys),
+      onKeys.join(','));
+    check('Vol. 1 ON: the only new keys are Vol. 1 curse ids',
+      onKeys.filter((k) => !offKeys.includes(k)).every((k) => vol1Ids.includes(k)),
+      onKeys.filter((k) => !offKeys.includes(k)).join(','));
+
+    // Each Vol. 1 id against its source, restated here rather than read from the tables
+    // under test: [id, layer(s) this world must ship, expected count from the OFF run].
+    const src = off.out;
+    const expected = [
+      ['bargain_hunter', 'shop',
+        () => (has(src.counts, 'shop') ? src.counts.shop : undefined)],
+      ['curious_explorer', 'museum',
+        () => (has(src.counts, 'museum') ? src.counts.museum : undefined)],
+      // The base habitat predicate, which Zoologist already reads.
+      ['grass_toucher', 'curse_animal_habitat or its partition layers',
+        () => (has(src.curseCounts, 'zoologist') ? src.curseCounts.zoologist : undefined)],
+      ['planespotter', 'commercial_airport',
+        () => (has(src.counts, 'commercial_airport') ? src.counts.commercial_airport : undefined)],
+      ['pomologist', 'grocery',
+        () => (has(src.counts, 'grocery') ? src.counts.grocery : undefined)],
+      // Marked water (Water Weight's own count) plus coastline: BOTH terms or nothing.
+      ['seabird', 'curse_water and coastline',
+        () => (has(src.curseCounts, 'water_weight') && has(src.counts, 'coastline')
+          ? src.curseCounts.water_weight + src.counts.coastline : undefined)],
+    ];
+    check('Vol. 1: this harness restates every EXPANSION_CURSE_PREDICATE_MAP id',
+      JSON.stringify(expected.map(([id]) => id).sort())
+        === JSON.stringify(vol1Ids.slice().sort()),
+      vol1Ids.join(','));
+    for (const [id, layer, want] of expected) {
+      const value = want();
+      if (value === undefined) {
+        console.log(`SKIP  Vol. 1 ${id}: this world ships no ${layer}; `
+          + 'asserting it is absent instead');
+        check(`Vol. 1 ON: ${id} is ABSENT when its layer is missing, not a fabricated 0`,
+          !has(on.out.curseCounts, id), `${id}=${JSON.stringify(on.out.curseCounts[id])}`);
+      } else {
+        check(`Vol. 1 ON: ${id} is counted from ${layer}`,
+          on.out.curseCounts[id] === value, `${id}=${on.out.curseCounts[id]}, want ${value}`);
+      }
+    }
+
+    // ON: the curse-audit row only grows, by the three new predicates, and counts the keys.
+    const offRow = auditRow(off.out) || { selector: '', count: NaN };
+    const onRow = auditRow(on.out);
+    const added = onRow ? predicates(onRow.selector).slice(predicates(offRow.selector).length) : [];
+    check('Vol. 1 ON: the curse-audit selector extends the OFF one',
+      onRow !== undefined && onRow.selector.startsWith(`${offRow.selector}; `),
+      onRow ? onRow.selector.slice(0, 120) : '(no row)');
+    check('Vol. 1 ON: the curse-audit row adds exactly commercial_airport, museum, water_or_coast',
+      JSON.stringify(added.map(([k]) => k))
+        === JSON.stringify(['commercial_airport', 'museum', 'water_or_coast']),
+      JSON.stringify(added.map(([k]) => k)));
+    const catSel = (key) => withBbox(GEO_CATEGORIES.find((c) => c.key === key).selector);
+    const addedSel = Object.fromEntries(added);
+    const offWater = predicates(offRow.selector).find(([k]) => k === 'water');
+    check('Vol. 1 ON: the added category predicates print the categories\' own selectors',
+      addedSel.commercial_airport === catSel('commercial_airport')
+      && addedSel.museum === catSel('museum'),
+      JSON.stringify(addedSel));
+    check('Vol. 1 ON: water_or_coast is the water curse predicate plus the coastline selector',
+      offWater !== undefined
+      && addedSel.water_or_coast === `${offWater[1]}${catSel('coastline')}`,
+      String(addedSel.water_or_coast));
+    check('Vol. 1 ON: the curse-audit count is the ON key count',
+      onRow !== undefined && onRow.count === onKeys.length
+      && onRow.count === offRow.count + onKeys.filter((k) => vol1Ids.includes(k)).length,
+      `count=${onRow && onRow.count}, keys=${onKeys.length}, off=${offRow.count}`);
+    check('Vol. 1 ON: the rest of the curse-audit row is OFF\'s',
+      onRow !== undefined
+      && JSON.stringify({ ...onRow, selector: null, count: null, partial: null })
+        === JSON.stringify({ ...offRow, selector: null, count: null, partial: null }));
+
+    // The two-term rule on a real degraded read: a dead coastline layer must leave
+    // Seabird absent, never answered from water alone.
+    if (has(on.out.curseCounts, 'seabird')) {
+      suppressed.add('coastline.fgb');
+      let noCoast;
+      try {
+        noCoast = await runWith({ expansionVol1: true });
+      } catch (err) {
+        failures.push(`Vol. 1: the dead-coastline run threw: ${err && err.message}`);
+      }
+      suppressed.delete('coastline.fgb');
+      if (noCoast) {
+        check('Vol. 1 ON: a dead coastline layer leaves seabird absent, not water alone',
+          !has(noCoast.out.counts, 'coastline') && !has(noCoast.out.curseCounts, 'seabird'),
+          `counts.coastline=${JSON.stringify(noCoast.out.counts.coastline)}, `
+          + `seabird=${JSON.stringify(noCoast.out.curseCounts.seabird)}`);
+        check('Vol. 1 ON: the other Vol. 1 counts survive the dead coastline layer',
+          vol1Ids.filter((id) => id !== 'seabird').every(
+            (id) => noCoast.out.curseCounts[id] === on.out.curseCounts[id]),
+          JSON.stringify(noCoast.out.curseCounts));
+      }
+    } else {
+      console.log('SKIP  Vol. 1 dead-coastline run: this world never answers seabird');
+    }
+  }
+}
 
 // Across every run above, nothing may have asked for '<base>/undefined'.
 check('no run ever requested <base>/undefined',

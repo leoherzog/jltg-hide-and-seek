@@ -36,6 +36,7 @@ Nothing to install and no build step. Serve the repo root with any static file s
 ```bash
 python3 -m http.server 8000              # then open http://localhost:8000/
 node tools/smoke.mjs                     # headless: the pipeline, against 19 golden numbers
+node tools/test-expansion.mjs            # the Expansion Pack Vol. 1 audit, no network
 node tools/mdb-snapshot.mjs --check      # validate the committed feed catalogue, no network
 ```
 
@@ -105,7 +106,7 @@ There is no switch to turn map features off, because a run without them loses th
 
 | Questions | Curses | Score axes |
 |---|---|---|
-| Nearly half | Two thirds | Two of six |
+| Nearly half | Two thirds of the base deck | Two of six |
 
 If the map files genuinely cannot be read the run still finishes and says so; everything the feed
 alone can answer is reported, and everything that needed map features is excluded from the
@@ -121,6 +122,26 @@ routes.
 | Border box | Read-only while the map shows a border, so the two can never disagree; edit it on the map |
 | Ignore the cached transit feed | Re-downloads a feed the browser already cached, for when the agency publishes a new one |
 | Use only the cached transit feed | Makes a cache miss an error, so a run either reproduces exactly what an earlier run saw or stops and says so |
+
+**Expansion Pack Vol. 1.** One switch in the panel, *Play with Expansion Pack Vol. 1*, off by
+default.
+
+| Switch | What the report covers |
+|---|---|
+| Off | The base game, exactly: the report is identical to one from a build without the switch, apart from the offer to re-run with the pack at the foot of the curse section |
+| On | The pack's 50 curses are checked against the map after the base deck's 24, and the house rules cover its new cards: percentage time bonuses, time traps, the new powerups and how to mix the deck |
+
+The questions, the rating and the zone ranking do not change either way: the pack touches only the
+hider deck. After a run, §06 offers **Re-run with Expansion Pack Vol. 1** (or **Re-run without
+it**), which keeps the feeds, the border and every other setting. Like the border re-run it needs
+feeds that came from the map or a URL: a dropped zip cannot survive the reload, so flip the switch
+on the landing page instead.
+
+Most of what is known about the pack's cards comes from players' transcriptions, not an official
+list, and the pack names no curse to remove on any map. So every verdict on an expansion row is
+labelled as this tool's call, and no card text is stored or shown.
+[`EXPANSION.md`](EXPANSION.md) has the sources, the reasoning for every curse and what is still
+unsettled.
 
 ---
 
@@ -291,6 +312,15 @@ map, this curse should be removed"*, so that becomes a real query against real d
 survive the geography check can still earn a warning, and a couple are flagged as player preference
 rather than measurement.
 
+With Expansion Pack Vol. 1 switched on, its 50 curses join the table. The pack has no removal lines
+of its own, so the bar for taking one out is higher:
+
+| Expansion curses | Checked against | Outcome |
+|---|---|---|
+| 4 with a minimum casting distance | How far apart the two sides can be on this map | Removed only when the map is too small to ever pay the cost |
+| 6 with a map feature to find | Counts the run already fetched: shops, museums, airports, groceries, green space (the base deck's animal-habitat count, which also takes in named water), water | Flagged on a zero, never removed |
+| 40 others | Nothing | Listed, with a note where a group has something to pack or agree |
+
 ### 4. Score it
 
 **Map fitness** /100 · **Zone score** /100. Every point traces to a named metric (value · unit ·
@@ -367,7 +397,8 @@ _headers _redirects  Cloudflare Pages: noindex the pages.dev mirror and the docs
 og-image.png         the link-preview card, rasterized from tools/social-card.svg
 CONTRACT.md          authoritative for every shape crossing a module boundary
 tools/smoke.mjs      headless harness: runs the real pipeline, asserts 19 golden numbers,
-                     then the merge assertions
+                     then the merge, border and expansion assertions
+tools/test-expansion.mjs  network-free harness for the Expansion Pack Vol. 1 catalogue and audit
 tools/mdb-snapshot.mjs rebuilds data/feeds.json · --check validates offline · --counts measures stops and routes
 tools/osm-world/     builds the prebuilt OpenStreetMap files the app reads
   build.py           planet.osm.pbf -> per-category FlatGeobuf -> R2 (uv script)
@@ -379,6 +410,8 @@ AGENTS.md            notes for AI coding agents: architecture, conventions, meas
 GUIDE.md             \
 HIDING.md             >  the Hide+Seek rulebook — the authority on game rules
 SEEKING.md           /
+EXPANSION.md         Expansion Pack Vol. 1 as this tool reads it: a paraphrased reference, not a
+                     mirror, and the authority on expansion rules only
 package.json         local Web Awesome Pro source, for reading only; nothing imports it
                      (the page loads the hosted kit pinned in index.html). Do not delete.
 ```

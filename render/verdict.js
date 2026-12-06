@@ -22,8 +22,15 @@ import {
   section, subhead, provChip, setProvNames, dataTable, swatch, basisChip, degradeChip,
   factChips, miniMeter, linkChip, iconLabel, legendRow, leadDetail, cardHeader, kpi,
 } from './html.js';
+import { EXPANSION_DECK } from '../rules/catalogue.js';
 
 // ── rulebook presentation constants (read, never recomputed) ─────────────────
+
+// House rules whose items are curses, so their "+N more" link lands on §08; every other
+// rule's lands on §07. The `vol1_` rules exist only on an Expansion Pack Vol. 1 run.
+const S4_CURSE_RECS = Object.freeze([
+  'remove_curses', 'no_spending_toggle', 'vol1_two_seekers', 'vol1_unsettled_cards',
+]);
 
 // Verdict bands, high to low (scoring.md §1.9), read for the ladder and the advice.
 const S3_BANDS = Object.freeze([
@@ -818,6 +825,10 @@ export function renderHero(payload) {
     chips.push(chip(`${num(size.hidingPeriodMin)} min hiding period`, 'hourglass-half'));
     chips.push(chip(`${s4Dist(report, size.zoneRadiusM, 2)} zone radius`, 'circle-dot'));
   }
+  // The run's own option, known from the first paint; never on a base-game run.
+  if ((report.opts || {}).expansionVol1) {
+    chips.push(chip(EXPANSION_DECK.label, 'layer-group', { variant: 'brand' }));
+  }
   if (report.hub && report.hub.name) chips.push(chip(`Start · ${report.hub.name}`, 'star'));
   if (report.days && report.days.length) {
     chips.push(chip(`Best day · ${s4DayLabel(report, s4BestDay(report))}`, 'calendar-day', {
@@ -1404,7 +1415,7 @@ function s4HouseRulesHalf(report) {
       degradeChip(rec.degrade),
       factChips(rec.facts),
     ]);
-    const more = (rec.id === 'remove_curses' || rec.id === 'no_spending_toggle') ? '#curses' : '#questions';
+    const more = S4_CURSE_RECS.includes(rec.id) ? '#curses' : '#questions';
     const names = row([
       ...(rec.items || []).slice(0, 5).map((it) => chip(String(it.label || it.id || ''))),
       rec.itemsMore > 0 ? linkChip(more, `+${num(rec.itemsMore)} more`) : '',

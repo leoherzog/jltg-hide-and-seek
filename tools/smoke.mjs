@@ -9,11 +9,20 @@
 // an algorithm changed. Never adjust an assertion to make it pass.
 //
 //   node tools/smoke.mjs [--feed <path>] [--quiet] [--json]
-//                        [--no-merge] [--merge-pipeline]
+//                        [--no-merge] [--merge-pipeline] [--no-expansion]
 //
 // B1 (border) re-runs the feed with `borderBbox` clipping ~20 % of served stops off
 // the south edge and asserts CONTRACT.md §(b) "Stop set" as shape checks and
 // relations, never goldens: a clipped run is not a stable reference.
+//
+// X1 and X2 (Expansion Pack Vol. 1) re-run the feed twice more, with `expansionVol1`
+// explicitly false (X1) and then true (X2), under their own `EXPANSION:` line. OFF is
+// an identity with the plain run: the report minus `opts`, the degradations, errors
+// and logs, and the `renderCurses`, `renderYourGame` and `renderStrategy` markup; and
+// no trace of the pack anywhere in it. ON is shapes and relations to OFF, never
+// goldens: 74 curse rows, the base 24 untouched, fitness, zone scores and findings
+// unchanged, every OFF house rule still present, the argv flag echoed only when on.
+// `--no-expansion` skips both. None of it joins SUMMARY.
 //
 // The MERGE phases cover `gtfs/merge.js` and report their own pass/fail line:
 //
@@ -58,6 +67,7 @@ const feedArg = argv.indexOf('--feed');
 const FEED_PATH = feedArg >= 0 && argv[feedArg + 1] ? argv[feedArg + 1] : REFERENCE_FEED;
 const NO_MERGE = argv.includes('--no-merge');
 const MERGE_PIPELINE = argv.includes('--merge-pipeline');
+const NO_EXPANSION = argv.includes('--no-expansion');
 
 // Rochester, summer 2026 — 508 KB, a different timezone, no ids in common. Optional.
 const SECOND_FEED = path.join(REPO, 'cache', 'gtfs', '7da582fb8508a2f9.zip');
@@ -392,6 +402,223 @@ async function mergePhases() {
   return { results, skips };
 }
 
+// ── the expansion phase ──────────────────────────────────────────────────────
+
+/**
+ * House rules an Expansion Pack Vol. 1 run may add to the plain run's: the five
+ * Vol. 1 rules (rules/score.js), plus `remove_curses`, which a Vol. 1 distance gate
+ * can switch on by removing a curse on a small map.
+ */
+const VOL1_ONLY_RULES = Object.freeze([
+  'remove_curses', 'vol1_deck_mix', 'vol1_percent_bonuses', 'vol1_time_traps',
+  'vol1_two_seekers', 'vol1_unsettled_cards',
+]);
+/** The Vol. 1 rules that fire on every ON run: they read only `EXPANSION_DECK`. */
+const VOL1_ALWAYS_RULES = Object.freeze(['vol1_deck_mix', 'vol1_percent_bonuses', 'vol1_time_traps']);
+const VOL1_ARGV_FLAG = '--expansion-vol1';
+
+/** The report minus `opts`, the one key OFF identity leaves out (CONTRACT.md §(c)). */
+function withoutOpts(report) {
+  const { opts: _opts, ...rest } = report || {};
+  return rest;
+}
+
+/** The opening tag of the element carrying `id="<id>"`, or ''. */
+function openTag(html, id) {
+  const m = new RegExp(`<[a-z][a-z-]*\\b[^>]*\\bid="${id}"[^>]*>`).exec(String(html));
+  return m ? m[0] : '';
+}
+
+/** The inner markup of the `<tag>` carrying `id="<id>"`, or null when there is none. */
+function innerOf(html, tag, id) {
+  const m = new RegExp(`<${tag}\\b[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</${tag}>`)
+    .exec(String(html));
+  return m ? m[1] : null;
+}
+
+/** Ids in `rows`, as a sorted ' '-joined string for set comparisons. */
+function idList(rows) {
+  return (rows || []).map((r) => r.id).sort(cmpStr).join(' ');
+}
+
+/**
+ * X1 and X2 · Expansion Pack Vol. 1. Two more runs of the feed: `expansionVol1`
+ * explicitly false (X1), then true (X2). OFF is an identity with the plain run; ON is
+ * asserted as shapes and relations to OFF, never goldens.
+ *
+ * @param {Uint8Array} bytes the feed zip
+ * @param {Object} plain the plain run's report
+ * @param {{degradations: string[], errors: string[], logs: string[]}} plainStream
+ * @returns {Promise<Array<object>>}
+ */
+async function expansionPhase(bytes, plain, plainStream) {
+  /** @type {Array<{name:string,expected:string,actual:string,pass:boolean}>} */
+  const results = [];
+  const xis = (name, got, want) => results.push({
+    name, expected: show(want), actual: show(got), pass: got === want,
+  });
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // Imported here, not at the top, so `--no-expansion` runs the goldens without them.
+  const { renderCurses, renderExpansionRerun } = await import('../render/deck.js');
+  const { renderYourGame } = await import('../render/verdict.js');
+  const { renderStrategy } = await import('../render/strategy.js');
+  const { EXPANSION_CURSES, EXPANSION_INTERPRETATIONS } = await import('../rules/catalogue.js');
+
+  const run = async (flag) => {
+    const stream = { fatal: null, degradations: [], codes: [], errors: [], logs: [] };
+    const src = typeof File === 'function'
+      ? new File([bytes], path.basename(FEED_PATH), { type: 'application/zip' })
+      : Object.assign(new Blob([bytes], { type: 'application/zip' }),
+        { name: path.basename(FEED_PATH) });
+    const opts = { source: path.basename(FEED_PATH), ...PIPELINE_OPTS, expansionVol1: flag };
+    let rep = null;
+    try {
+      rep = await runPipeline(opts, src, (msg) => {
+        if (msg.type === 'degraded') {
+          stream.degradations.push(msg.message);
+          stream.codes.push(msg.code);
+        } else if (msg.type === 'error') {
+          stream.errors.push(`${msg.stage}: ${msg.message}`);
+          if (msg.fatal) stream.fatal = `${msg.stage}: ${msg.message}`;
+        } else if (msg.type === 'log') {
+          stream.logs.push(`[${msg.level}] ${msg.message}`);
+        }
+      });
+    } catch (err) {
+      stream.fatal = err && err.stack ? err.stack : String(err);
+    }
+    return [rep, stream];
+  };
+  const argvOf = (rep) => (((rep || {}).provenance || {}).argv || []).map(String);
+  const interpIds = (rep) => (((rep || {}).provenance || {}).interpretations || []).map((r) => r.id);
+
+  // ── OFF: the flag explicitly false is the plain run, byte for byte ─────────
+  line('  X1 · the same feed with expansionVol1 explicitly false');
+  const [off, offStream] = await run(false);
+  xis('off.fatal', offStream.fatal, null);
+  xis('off.report', Boolean(off), true);
+  if (!off) return results;
+  // The worker's default: the plain run never named the option.
+  xis('plain.opts.default', (plain.opts || {}).expansionVol1, false);
+  xis('off.opts', (off.opts || {}).expansionVol1, false);
+  xis('off.identity', same(withoutOpts(off), withoutOpts(plain)), true);
+  xis('off.degradations', same(offStream.degradations, plainStream.degradations), true);
+  xis('off.errors', same(offStream.errors, plainStream.errors), true);
+  xis('off.logs', same(offStream.logs, plainStream.logs), true);
+  xis('off.renderCurses', renderCurses(off) === renderCurses(plain), true);
+  xis('off.renderYourGame', renderYourGame(off) === renderYourGame(plain), true);
+  xis('off.renderStrategy', renderStrategy(off) === renderStrategy(plain), true);
+  xis('off.argv', argvOf(off).includes(VOL1_ARGV_FLAG), false);
+  xis('off.curses', (off.curses || []).length, 24);
+  // The identities above compare two runs of the same code, so a leak into both would
+  // pass them. Nothing of the pack may appear on a base-game run at all.
+  const packWords = /Expansion Pack|Vol\. 1|vol1|data-pack/;
+  xis('off.no_pack_data', packWords.test(JSON.stringify(withoutOpts(off))), false);
+  xis('off.no_pack_markup',
+    packWords.test(renderCurses(off) + renderYourGame(off) + renderStrategy(off)), false);
+
+  // ── ON: shapes, and relations to OFF ───────────────────────────────────────
+  line('  X2 · the same feed with Expansion Pack Vol. 1 on');
+  const [on, onStream] = await run(true);
+  xis('on.fatal', onStream.fatal, null);
+  xis('on.report', Boolean(on), true);
+  if (on) {
+    const base = off.curses || [];
+    const curses = on.curses || [];
+    const pack = curses.slice(base.length);
+    xis('on.opts', (on.opts || {}).expansionVol1, true);
+    // The expansion audit runs in its own guard; a throw there degrades `expansion_audit_failed`.
+    xis('on.audit_failed', onStream.codes.includes('audit_failed'), false);
+    xis('on.expansion_audit_failed', onStream.codes.includes('expansion_audit_failed'), false);
+    xis('on.degradations', same(onStream.degradations, offStream.degradations), true);
+
+    // Base rows in CURSES order, then Vol. 1 rows in EXPANSION_CURSES order.
+    xis('on.curses', curses.length, 74);
+    xis('on.unique_ids', new Set(curses.map((c) => c.id)).size, 74);
+    xis('on.base_rows', same(curses.slice(0, base.length), base), true);
+    xis('on.order',
+      pack.map((c) => c.id).join(' ') === EXPANSION_CURSES.map((c) => c.id).join(' '), true);
+    const extra = ['pack', 'spending', 'unmeasured', 'unsettled'];
+    xis('on.row_fields',
+      pack.every((c) => c.pack === 'vol1' && typeof c.spending === 'boolean'
+        && typeof c.unmeasured === 'boolean' && typeof c.unsettled === 'boolean')
+      && curses.slice(0, base.length).every((c) => extra.every((k) => !(k in c))), true);
+    xis('on.pred_anchors', (renderCurses(on).match(/id="pred-/g) || []).length, 74);
+
+    // Curses feed only the house rules: nothing that scores the map may move.
+    xis('on.fitness', same(on.fitness, off.fitness), true);
+    xis('on.rankedZoneIds', same(on.rankedZoneIds, off.rankedZoneIds), true);
+    xis('on.findings', same(on.findings, off.findings), true);
+    xis('on.zoneScores', same(on.zoneScores, off.zoneScores), true);
+
+    const offRecs = (off.recommendations || []).map((r) => r.id);
+    const onRecs = (on.recommendations || []).map((r) => r.id);
+    xis('on.recs_superset', offRecs.every((id) => onRecs.includes(id)), true);
+    xis('on.recs_vol1_only',
+      onRecs.filter((id) => !offRecs.includes(id)).every((id) => VOL1_ONLY_RULES.includes(id)), true);
+    xis('on.recs_always', VOL1_ALWAYS_RULES.every((id) => onRecs.includes(id)), true);
+    const prios = (on.recommendations || []).map((r) => r.priority);
+    xis('on.rec_priorities', new Set(prios).size === prios.length, true);
+
+    // The argv echo is the flag, and only the flag.
+    const onArgv = argvOf(on);
+    xis('on.argv', onArgv.filter((a) => a === VOL1_ARGV_FLAG).length, 1);
+    xis('on.argv_rest', same(onArgv.filter((a) => a !== VOL1_ARGV_FLAG), argvOf(off)), true);
+
+    // Interpretations: OFF's list plus every Vol. 1 row, each Vol. 1 curse id a curse link.
+    const vol1Interp = EXPANSION_INTERPRETATIONS.map((r) => r.id);
+    xis('on.interpretations',
+      !interpIds(off).some((id) => vol1Interp.includes(id))
+      && same(interpIds(on).filter((id) => !vol1Interp.includes(id)), interpIds(off))
+      && vol1Interp.every((id) => interpIds(on).includes(id)), true);
+    const packIds = EXPANSION_CURSES.map((c) => c.id);
+    const links = (((on.provenance || {}).interpretations) || [])
+      .filter((r) => vol1Interp.includes(r.id))
+      .flatMap((r) => r.affectLinks || [])
+      .filter((l) => packIds.includes(l.id));
+    xis('on.interp_links', links.length > 0 && links.every((l) => l.kind === 'curse'), true);
+
+    // The dead world leaves geo unavailable. The four distance gates still decide from
+    // the stations' diameter and the border box (emptyGeoData keeps it), with no OSM
+    // degrade; exactly the count rows degrade `osm_unavailable`; no other row degrades.
+    const gateIds = EXPANSION_CURSES.filter((c) => c.predicateKey === 'distance_gate')
+      .map((c) => c.id);
+    const countIds = EXPANSION_CURSES
+      .filter((c) => c.predicateKey !== null && c.predicateKey !== 'distance_gate')
+      .map((c) => c.id);
+    const gates = pack.filter((c) => gateIds.includes(c.id));
+    xis('on.gate_rows', gates.length, 4);
+    xis('on.gate_no_osm', gates.every((c) => !String(c.degrade || '').startsWith('osm_')), true);
+    xis('on.gate_evaluated', gates.every((c) => c.degrade === null), true);
+    const unavailable = pack.filter((c) => c.degrade === 'osm_unavailable');
+    xis('on.osm_unavailable', unavailable.length, 6);
+    xis('on.osm_rows', idList(unavailable), countIds.slice().sort(cmpStr).join(' '));
+    xis('on.other_degrades',
+      pack.filter((c) => c.degrade !== null && c.degrade !== 'osm_unavailable').length, 0);
+    // An OSM count never removes a Vol. 1 curse, and no Vol. 1 row is a player's choice.
+    xis('on.no_osm_removal',
+      pack.every((c) => c.action !== 'player-choice'
+        && !(countIds.includes(c.id) && c.action === 'remove')), true);
+
+    // §08's re-run offer, a block of its own beside renderCurses.
+    const offer = (rep) => renderExpansionRerun(rep);
+    xis('rerun.off.label', offer(off).includes('Re-run with Expansion Pack Vol. 1'), true);
+    xis('rerun.on.label', offer(on).includes('Re-run without it'), true);
+    xis('rerun.url.enabled',
+      openTag(offer(off), 'expansion-rerun') !== ''
+      && !/\sdisabled(?=[\s>])/.test(openTag(offer(off), 'expansion-rerun'))
+      && innerOf(offer(off), 'p', 'expansion-note') === '', true);
+    const fileOffer = offer({ ...on, sourceKinds: ['file'] });
+    xis('rerun.file.disabled',
+      /\sdisabled(?=[\s>])/.test(openTag(fileOffer, 'expansion-rerun'))
+      && (innerOf(fileOffer, 'p', 'expansion-note') || '').includes('Re-run needs a URL feed'),
+      true);
+    xis('rerun.no_curses', offer({ ...off, curses: [] }), '');
+  }
+  return results;
+}
+
 async function main() {
   let bytes;
   try {
@@ -419,6 +646,8 @@ async function main() {
   const degradations = [];
   /** @type {string[]} */
   const errors = [];
+  /** @type {string[]} the log stream, for X1's OFF identity; printed as before */
+  const logs = [];
   let fatal = null;
 
   const emit = (msg) => {
@@ -437,6 +666,7 @@ async function main() {
         if (msg.fatal) fatal = `${msg.stage}: ${msg.message}`;
         break;
       case 'log':
+        logs.push(`[${msg.level}] ${msg.message}`);
         if (!QUIET) process.stderr.write(`${colour(DIM, `  [${msg.level}] ${msg.message}`)}\n`);
         break;
       default:
@@ -645,6 +875,26 @@ async function main() {
     line('');
   }
 
+  // ── X1 and X2 · Expansion Pack Vol. 1 ────────────────────────────────────
+  // The same feed with `expansionVol1` explicitly false, then true. Reported on its
+  // own line, like BORDER, and never counted in SUMMARY.
+  /** @type {Array<{name:string,expected:string,actual:string,pass:boolean}>} */
+  let expansionResults = [];
+  if (!NO_EXPANSION) {
+    line('Expansion Pack Vol. 1 (the expansionVol1 option)');
+    try {
+      expansionResults = await expansionPhase(bytes, report, { degradations, errors, logs });
+    } catch (err) {
+      process.stderr.write(`smoke: expansion phase threw: ${err && err.stack ? err.stack : err}\n`);
+      return 1;
+    }
+    for (const r of expansionResults) {
+      const tag = r.pass ? colour(GREEN, 'PASS') : colour(RED, 'FAIL');
+      line(`  ${tag}  ${r.name.padEnd(24)} expected ${r.expected.padEnd(12)} actual ${r.actual}`);
+    }
+    line('');
+  }
+
   // ── the merge phases ──────────────────────────────────────────────────────
   // Reported on their own line so the goldens stay legible.
   /** @type {Array<{name:string,expected:string,actual:string,pass:boolean}>} */
@@ -670,11 +920,13 @@ async function main() {
   const failed = results.filter((r) => !r.pass);
   const borderFailed = borderResults.filter((r) => !r.pass);
   const mergeFailed = mergeResults.filter((r) => !r.pass);
+  const expansionFailed = expansionResults.filter((r) => !r.pass);
   if (JSON_OUT) {
     process.stdout.write(`${JSON.stringify({
       mode: NO_MERGE ? 'goldens' : (MERGE_PIPELINE ? 'goldens+merge+pipeline' : 'goldens+merge'),
       results,
       borderResults,
+      expansionResults,
       mergeResults,
       mergeSkips,
       degradations,
@@ -689,6 +941,13 @@ async function main() {
     ? colour(RED, `BORDER:  ${borderResults.length - borderFailed.length}/${borderResults.length} `
       + `border assertions pass — ${borderFailed.map((f) => f.name).join(', ')} FAILED`)
     : colour(GREEN, `BORDER:  ${borderResults.length}/${borderResults.length} border assertions pass`));
+  if (!NO_EXPANSION) {
+    const n = expansionResults.length;
+    line(expansionFailed.length
+      ? colour(RED, `EXPANSION: ${n - expansionFailed.length}/${n} expansion assertions pass `
+        + `— ${expansionFailed.map((f) => f.name).join(', ')} FAILED`)
+      : colour(GREEN, `EXPANSION: ${n}/${n} expansion assertions pass`));
+  }
   if (!NO_MERGE) {
     const n = mergeResults.length;
     const skipTail = mergeSkips.length ? ` (${mergeSkips.length} skipped)` : '';
@@ -698,7 +957,8 @@ async function main() {
       : colour(GREEN, `MERGE:   ${n}/${n} merge assertions pass${skipTail}`));
   }
 
-  return (failed.length || borderFailed.length || mergeFailed.length) ? 1 : 0;
+  return (failed.length || borderFailed.length || mergeFailed.length || expansionFailed.length)
+    ? 1 : 0;
 }
 
 process.exitCode = await main();

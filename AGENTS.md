@@ -30,6 +30,8 @@ node tools/smoke.mjs                   # headless: 19 golden numbers + the merge
 node tools/smoke.mjs --json --quiet    # same, machine-readable
 node tools/smoke.mjs --merge-pipeline  # also run a merged feed end to end (off by default)
 node tools/smoke.mjs --no-merge        # goldens only
+node tools/smoke.mjs --no-expansion    # skip the two Expansion Pack Vol. 1 re-runs
+node tools/test-expansion.mjs          # Expansion Pack Vol. 1 catalogue + audit, no network
 node tools/mdb-snapshot.mjs --check    # validate data/feeds.json, no network
 node tools/mdb-snapshot.mjs            # refresh it from the Mobility Database CSV
 node tools/mdb-snapshot.mjs --counts   # ...and re-measure every feed's size over the mirror
@@ -42,7 +44,10 @@ the fitness and zone-score outputs. **Never adjust an assertion to make it pass*
 means an algorithm moved, which may be correct but must be deliberate. It also prints a `BORDER:`
 line of shape assertions for the in-play set and the suggested border, including a second scenario
 that re-runs with a `borderBbox` clipping the reference network's southern fifth. Those are
-deliberately **not** in the `SUMMARY` count, so "19 golden numbers" stays the true figure.
+deliberately **not** in the `SUMMARY` count, so "19 golden numbers" stays the true figure. An
+`EXPANSION:` line follows it on the same terms: its own results list, its own `--json` key and its
+own exit-code term, re-running the reference feed with `expansionVol1` explicitly false and then
+true. It is shape and identity assertions, never golden numbers, and it is not in the count either.
 
 The reference feed lives at `cache/gtfs/c25d617e4716161f.zip`, which is gitignored; a fresh clone
 doesn't have it. `--feed <path>` points the harness at any local GTFS zip.
@@ -145,6 +150,14 @@ exists because "Re-run with this border" is a new document load (`resetToLanding
 shell cannot be put back), and it carries URL and OSM sources only, never a `File`. Nothing else
 may ride it: it is not a request/response channel and not a way to push a selection into the picker.
 
+It has exactly **two sanctioned writers**, both in `app.js` and both a reader's button press:
+`rerunWithSuggestion` (§05's "Re-run with this border") and `rerunWithExpansion` (§08's "Re-run with
+Expansion Pack Vol. 1" / "Re-run without it"). The second flips `options.expansionVol1` and keeps
+every other option verbatim; unlike the border re-run it resets nothing. The handoff shape is the
+same `{v, sources, options, note}` for both, and `normaliseRerunOptions` must pass the flag through
+as a strict boolean, or it is silently dropped here and on the `#strategy` restore below. A third
+writer needs the same amendment in `CONTRACT.md` §(d).
+
 `jltg.lastRun` in `localStorage` is the **second, restore-only** handoff: `finish()` writes the run's
 own `{sources, options, source, place}` there under the same rule (URL and OSM sources only, never a
 `File`), and `boot()` reads it for one case — a load at `#strategy` with no `jltg.rerun` waiting —
@@ -213,9 +226,10 @@ feed is a pure function of the feed bytes. `gtfs/merge.js`'s header is the full 
 **Every run reads it.** There is no `--no-osm`, no `useOsm` option and no "Skip OpenStreetMap"
 switch: the S2 phase in `worker.js` is unconditional, and `geo.available === false` means the map
 files could not be read, never that someone chose to skip them. An unavailable layer drops 37 of
-the 80 questions, 16 of the 24 curses and the whole of the `E` and `A` axes (30 of the 100 points,
-removed from the denominator rather than scored zero), which is too much of the report to offer as
-a preference. A harness that must run offline points `worldBaseUrl` at an unresolvable host; see
+the 80 questions, 16 of the 24 base-deck curses and the whole of the `E` and `A` axes (30 of the
+100 points, removed from the denominator rather than scored zero), which is too much of the report
+to offer as a preference. With Expansion Pack Vol. 1 on it also takes the count behind 6 of the
+pack's 50 curses, so 22 of 74. A harness that must run offline points `worldBaseUrl` at an unresolvable host; see
 `tools/smoke.mjs`.
 
 OpenStreetMap features come from prebuilt **FlatGeobuf** files in Cloudflare R2
@@ -280,6 +294,65 @@ and renormalised, never imputed. `CONTRACT.md` §(b) OSM layer, §(d) `SourceRef
 the full statement; `rail_line` (track, an ordinary category for the questions) and `transit_route`
 (routes, for the synthesizer) are different layers on purpose.
 
+## Expansion pack
+
+`expansionVol1` (default `false`) adds the *Hide and Seek* Expansion Pack Vol. 1 to the hider-deck
+audit: 50 more curse rows, two reworded house rules, five new ones and nine interpretation rows.
+It adds no question and changes none, and it never reaches a score. `EXPANSION.md` is the reference
+for what the pack is, where each fact comes from and why each curse is tiered as it is;
+`CONTRACT.md` has the shapes.
+
+Things about it that are load-bearing and non-obvious:
+
+- **Off is the base game, byte for byte.** With `expansionVol1` false or absent, the report minus
+  `opts`, the `geo` stage payload, provenance, recommendations, logs, network requests and every
+  renderer's markup are identical to a build without the feature. That OFF-identity rule keeps the
+  19 golden numbers safe by construction, the way `mergeFeeds([f]) === f` does for a one-source
+  run: every expansion branch is gated on `Boolean(opts.expansionVol1)`, and nothing on the base
+  path was rewritten to make room. `report.opts` is the one exception in the report, because the
+  key exists in all three default copies (`app.js` `DEFAULT_OPTIONS`, `worker.js`
+  `DEFAULT_PIPELINE_OPTIONS`, `CONTRACT.md` §(c)). The page has one more: §08 ends with the
+  re-run offer (`#expansion-rerun`, `#expansion-note`) on every run, OFF included. `tools/smoke.mjs`'s `EXPANSION:` line asserts it by comparing a
+  flag-explicitly-false run against the main run. Do not tidy a gate away, and do not fold an
+  expansion table into its base sibling.
+- **The base tables are literally untouched.** `C()`, `CURSES`, `INTERPRETATIONS` and their
+  assertions in `rules/catalogue.js`, `auditCurses` in `rules/audit.js`, and
+  `CURSE_PREDICATE_MAP` and its siblings in `osm/geodata.js` are the same bytes as before. The pack
+  lives in sibling constants (`EXPANSION_CURSES`, `EXPANSION_INTERPRETATIONS`, `EXPANSION_DECK`,
+  `EXPANSION_DISTANCE_GATES`, the `EXPANSION_CURSE_*` tables) and one sibling function,
+  `auditExpansionCurses`. Base audit rows gain **no** field: `pack`, `spending`, `unmeasured` and
+  `unsettled` exist only on expansion rows, and `#curses-data` emits them only where present.
+- **Zero new requests.** The six map-count predicates read categories and curse layers every run
+  already fetches. No `GEO_CATEGORIES` entry, no world layer, no world rebuild, so the measured OSM
+  budget is the same with the pack on. A curse whose need is real but unmapped (post offices,
+  building ages, queues, handwriting, star ratings, passers-by) gets a tier-3 row with a null
+  predicate and an honest note, **never an invented count**.
+- **No expansion curse is tier 1, and none is removed on an OSM zero.** The pack publishes no
+  removal line, so every verdict is an interpretation and is labelled as one. The only removals are
+  four distance-gated casting costs, decided in the audit from `metrics.diameterM`, the zone radius
+  and `geo.bbox`, failing safe four ways: the shorter twin, the longer reach, a strict comparison,
+  and no removal without a border box. The six count rows warn on a zero and stop there.
+- **The expansion audit has its own `try`/`catch` in `worker.js`**, after the base audit and
+  skipped when that produced no rows. A throw there emits `expansion_audit_failed` and leaves the base rows,
+  the fitness score and the zone ranking exactly as an OFF run has them.
+- **Renderers gate on the rows, not only the flag.** The flag can be on while the rules stage has
+  not landed or the expansion audit failed, so every §08 string that counts pack rows keeps its OFF
+  form until `report.curses` actually holds a `pack === 'vol1'` row. `renderCurses`'s own output is
+  unchanged when OFF; the re-run block is a separate `renderExpansionRerun(report)` that `app.js`
+  inserts as the last child of `section#curses`, so the first function keeps its baseline string
+  and that element stays §08's single mount root. On a run whose flag is on with no pack row, the
+  block says the pack could not be checked instead of saying the run includes it.
+- **Pack numbers come from `EXPANSION_DECK`.** House rules and the guide print them through
+  `lib/core.js` formatters; no renderer adds, divides or hard-codes one. Most of them are community
+  counts, and the copy that prints one says so ("by players' count" in the guide's deck tip,
+  the house-rule details and §09's source row).
+- **No card text and no song lyrics, anywhere**: code, comments, docs or copy. `removalRule` and
+  `test` are this tool's own wording for the one deciding condition. The Okaihau Express row says
+  nothing at all, on purpose.
+- **Name everything for Vol. 1.** A second, unrelated pack exists; `expansionVol1`, `pack: 'vol1'`
+  and "Expansion Pack Vol. 1" leave room for it. One curse is *Curse of Featherless Flight*, with
+  no article, so name shorteners strip `/^Curse of (the )?/`.
+
 ## Scoring
 
 **City fitness** — 100 points across six sub-scores: zone supply 20, question health 25, mobility &
@@ -319,8 +392,16 @@ forward as a record of what was checked.
 
 - `node tools/smoke.mjs`: 19/19 golden numbers on the reference feed (served stops, routes, trips,
   zones, hub, game size, hull area, T90, hub route share, fitness score/band, ranked zones,
-  dossiers, findings, house rules, top zone and its tenths), plus the merge assertions and the 24
-  `BORDER:` assertions. The cheapest way to prove a change did not move an algorithm.
+  dossiers, findings, house rules, top zone and its tenths), plus the merge assertions, the 24
+  `BORDER:` assertions and the `EXPANSION:` assertions (OFF equals the main run; ON adds 50 curse
+  rows after 24 unchanged ones and moves no score). Only the first 19 are golden numbers. The
+  cheapest way to prove a change did not move an algorithm.
+- `node tools/test-expansion.mjs`: the Expansion Pack Vol. 1 catalogue and audit, network-free —
+  the catalogue invariants, the distance gate on synthetic metrics and boxes (including "no box
+  warns, never removes"), a zero warning without removing on the six count rows, a Small run not
+  flagging Express Route, and the house rules when the expansion audit failed and only the base
+  rows are listed. (`worker.js`'s own guard around the expansion audit is not run by any test.)
+  Shape assertions only, never golden numbers.
 - `node tools/mdb-snapshot.mjs --check`: every invariant of the committed feed catalogue — sorted
   unique ids (code-point; they are strings like `mdb-400` or `tld-5873`, not integers),
   four-finite-number boxes inside the sane ranges, the regional flag agreeing with the 250 km cut,
@@ -361,7 +442,10 @@ forward as a record of what was checked.
   canonical origin is written in `index.html`'s head and JSON-LD, `robots.txt` and `sitemap.xml`;
   none of them may name `#strategy`.
 - Commit messages stay bare: no `Co-Authored-By`, no `Claude-Session` trailer.
-- `GUIDE.md` / `HIDING.md` / `SEEKING.md` are the rulebook and the authority on game rules.
+- `GUIDE.md` / `HIDING.md` / `SEEKING.md` are the rulebook and the authority on game rules. They
+  are mirrors: do not edit them, least of all to add expansion rules. `EXPANSION.md` is the
+  authority for Expansion Pack Vol. 1 rules **only**. It is a paraphrased reference written for
+  this tool, not a mirror, and it holds no card text.
 - `package.json` is a LOCAL copy of Web Awesome Pro for reading component source offline. NOTHING
   imports it: the page loads Web Awesome from the hosted kit pinned in `index.html`, and that kit is
   the version users get. Do not delete it as unused, and do not "align" the two versions without

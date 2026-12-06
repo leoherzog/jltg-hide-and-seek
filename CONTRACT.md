@@ -41,7 +41,7 @@ block; it is built from `state.report` in memory.
 | `render/html.js` | main | see §(e) |
 | `render/verdict.js` | main | `renderHero`, `renderVerdict`, `renderScoreTrace`, `renderYourGame`. Also the page's **single implementation** of the `s4*` day and unit helpers — `s4Imperial`, `s4Signed`, `s4JoinWords`, `s4DayView`, `s4DayOrder`, `s4DayLabel`, `s4BestDay`, `s4WorstDay` — imported by `app.js`, `render/map.js` and `render/strategy.js` (`app.js` aliases them to bare names); and the deterministic primitives `sortedBy(items, keyFn)` and `fnum(x)`, consumed by `render/deck.js` and `render/map.js`. `cmpKey` stays module-private, reached only through `sortedBy`. `s4SourceTag` and `s4Swatch` are aliases of `render/html.js`'s `basisChip` and `swatch`; `s4CardHeader(title, caption)` is a positional wrapper over `cardHeader`; `s4RampShort(spec, unit = '')` is the terse threshold form of `s4RampText`. |
 | `render/map.js` | main | `renderGlanceRail`, `renderNetworkMap`, `renderTransitReality`, `s4TilesHtml`, `s4MapCaption`, `s4Legend`, `S4_HEADWAY_BINS`, `s4DayByKey` (`app.js` takes the last one for day switching). It **re-exports nothing**; consumers take the day helpers from `render/verdict.js` directly. `s4Legend` delegates to `render/html.js` `legendRow`. |
-| `render/deck.js` | main | `renderQuestions`, `renderCurses`, `renderProvenance`, `S4_STATUS_TAG`, `S4_STATUS_COUNT`, `S4_ACTION_TAG` |
+| `render/deck.js` | main | `renderQuestions`, `renderCurses`, `renderExpansionRerun`, `renderProvenance`, `S4_STATUS_TAG`, `S4_STATUS_COUNT`, `S4_ACTION_TAG`. `renderExpansionRerun(report)` is §08's re-run block (§(d)): a pure helper reading `report.opts.expansionVol1`, `report.sourceKinds` and whether `report.curses` holds a pack row, which `app.js` appends after `renderCurses(report)`'s content, as the last child of `section#curses`, so that function's own string is unchanged on an OFF run. |
 | `render/strategy.js` | main | `renderStrategy`, `zoneViews`, `modeChips`, `poiCategories`; the constants `AXES`, `AXIS_IDS`, `AXIS_PLAIN`, `BAND_CUTS`, `FLAG_TEXT`, `MODE_LABEL`, `MODE_ICON`, `MODE_CATEGORY`, `RADAR_ID_MILES`, `TABLE_PAGE`, `TABLE_PAGE_ABOVE`, `MAX_MAP_ZONES`, `SPOTS_SHIPPED`, `MAX_POI_PER_CATEGORY`, `TENTACLE_ID_REACH_MI`; the rounding helpers `pts`, `bar`, `band`. Pure `Report → string`, no DOM. Reads `QUESTIONS` from `rules/catalogue.js` for one field: a tentacle question's own `param`, which `QuestionAudit` does not carry. `FLAG_TEXT[flag]` is `[label, variant, icon, shortLabel]`. |
 | `render/simulator.js` | main | `initStrategy(root, report)` — the only export `app.js` uses. Owns every DOM mutation in §(g)'s view; idempotent; imports from `strategy.js` one-way. |
 | `render/landing.js` | main | `renderPickerCard`, `renderExampleMaps`, `renderResults`, `renderResultsSummary`, `renderPicks`, `renderPickerNote`, `renderBorderRow`, `renderBorderCaption`, `renderBorderChips`, `renderDrawHint`, `renderPicksCount`, `renderMapNote`, `renderMarkerTip`, `NUDGE_DEG`; the constant `PICK_CAP` (= `lib/core.js`'s `MAX_FEEDS_PER_RUN`). Pure `data → string`, no DOM — the landing feed picker's markup. `renderPickerCard` emits the `#border-row` host (`app.js` replaces `[data-role=pickerbody]` wholesale, so `index.html` cannot) but neither `#catalog-map` nor a heading: the map host is static markup in `index.html`, a sibling of the panel inside `#picker`, and the heading and lede belong to the panel. The card's outermost node carries `.picker-controls`, which styles.css §7 reaches through. `renderPickerCard` also emits `#picker-draw-hint`, a `role`-less `aria-live="polite"` `<div>` (it holds a `legendRow` `<ul>`, which a `<p>` cannot) INSIDE `#picker-draw`: styles.css §7 keeps only that row on screen while a shape is being drawn on a phone, so a hint outside it would be the one sentence the reader cannot see. `renderResults(rows, {more, farKm, …})` receives the overflow count and, per catalogue id, the km a too-far row sits from the nearest pick (its Add is disabled) from `render/picker.js`. `renderPickerNote` takes `{capped, blocked: Array<{label, href}>, ringEmpty, osmOffer, osmPicked, regionalOn, locate, far: Array<{label, km}>, farMore, split}` and prints only the hard cap, feeds refused as too far away, picks that no longer chain into one map, an API-keyed feed, an uncovered shape, the OpenStreetMap offer and the locate button's empty outcomes (`locate` is `'none'`, `'denied'`, `'unavailable'` or null). `renderPickerCard` puts the icon-only `#locate-me` `<wa-button>` in the search box's `end` slot; it is markup only, and nothing in the page asks the browser for a position until it is pressed. `renderBorderCaption` branches on the frame's `mode` FIRST and the OpenStreetMap flags second, because `mode` alone decides what `readOptions` sends: an `'auto'` frame says the border will be inferred even when the pick is a drawn shape. That sentence fills the caption's visually hidden `[data-caption-text]`; `renderBorderChips` draws the visible, `aria-hidden` `[data-caption-chips]`, mode chip first. |
@@ -60,11 +60,11 @@ block; it is built from `state.report` in memory.
 | `gtfs/infer.js` | worker | `inferHub`, `inferBorder`, `inferGameSize`, `travelTimeSamples`, `gtfsQuestionFacts`, `excludedStopSet`, `inPlayStopIds`, `hubRun`, `suggestBorder`. `hubRun(feed, day, originId, departS)` is the **one** memoised forward RAPTOR from the run's origin (`s1Cache` key `raptor:<dayKey>:<origin>:<departS>`), shared by `inferBorder`, `s1DayMetrics` and `suggestBorder`. `gtfs/network.js` imports `hubRun` and `gtfs/infer.js` imports `networkMetrics`: a **function-body-only** cycle that ESM hoisting resolves, commented at both imports. Do not add a top-level use on either side. |
 | `osm/flatgeobuf.js` | worker | `FlatGeobufReader`, `levelBounds`, `nodeCount`, `GEOMETRY_TYPE`. Pure transport: reads a FlatGeobuf over HTTP Range, knows nothing about parks. |
 | `osm/worldfile.js` | worker | `openWorld`, `worldPois`, `worldCount`, `worldDensity`, `worldAdminAreas`, `worldTransitRoutes`, `adminAreasAt`, `featuresToPois`, `representativeFromGeometry`, `worldProvenance`, `worldStatsLine`, `worldLayerRecord`, `worldSnapshot` |
-| `osm/geodata.js` | worker | `GEO_CATEGORIES`, `CAR_STREET_SELECTOR`, `FOOT_WAY_SELECTOR`, `LOW_STREETVIEW_COUNTRIES`, `collectGeodata`, `buildPoiIndex`, `zoneInventory`, `adminInfo`, `curseCounts`, `legalEndgameSpots`, `emptyGeoData(bbox)`. Only `GEO_CATEGORIES` and `LOW_STREETVIEW_COUNTRIES` cross into `rules/audit.js`; `CAR_STREET_SELECTOR` is the `car_street` entry's own `selector` (declared above the table so it can be), so audit reads it through `GEO_CATEGORIES` like every other category. |
+| `osm/geodata.js` | worker | `GEO_CATEGORIES`, `CAR_STREET_SELECTOR`, `FOOT_WAY_SELECTOR`, `LOW_STREETVIEW_COUNTRIES`, `collectGeodata`, `buildPoiIndex`, `zoneInventory`, `adminInfo`, `curseCounts`, `legalEndgameSpots`, `emptyGeoData(bbox)`. Only `GEO_CATEGORIES` and `LOW_STREETVIEW_COUNTRIES` cross into `rules/audit.js`; `CAR_STREET_SELECTOR` is the `car_street` entry's own `selector` (declared above the table so it can be), so audit reads it through `GEO_CATEGORIES` like every other category. Also the gated Expansion Pack Vol. 1 tables `EXPANSION_CURSE_FROM_CATEGORY`, `EXPANSION_CURSE_SUMS`, `EXPANSION_CURSE_PREDICATE_MAP` and `EXPANSION_CURSE_PREDICATE_SELECTORS`, read **only** when `collectGeodata`'s `opts.expansionVol1` is true (threaded into `curseCounts` as a hook); none of them crosses into `rules/audit.js`, which reads the merged rows out of `geo.curseCounts`. See the OSM layer, "Expansion predicates". |
 | `osm/synth.js` | worker | `synthesizeFeedZip` plus the frozen `SYNTH_*` assumption constants (`SYNTH_MODE_ROUTE_TYPE`, `SYNTH_MODE_SPEED_KMH`, `SYNTH_MODE_HEADWAY_S`, `SYNTH_DWELL_S`, `SYNTH_SERVICE_WINDOW_S`, `SYNTH_TEMPLATE_ANCHOR_S`, `SYNTH_CALENDAR_DAYS`, `SYNTH_FALLBACK_ASOF`, `SYNTH_CLUSTER_NAME_M`, `SYNTH_CLUSTER_ANY_M`, `SYNTH_HEADWAY_MIN_S`, `SYNTH_HEADWAY_MAX_S`), quoted by `rules/catalogue.js`'s three `osm_synth_*` INTERPRETATIONS rows in both `text` and `data` — move a constant and re-sync both. Pure and synchronous: `worldTransitRoutes` output + the drawn ring + `asOf` → a byte-deterministic GTFS zip (`Uint8Array`) the **untouched** `loadFeed` accepts, plus prose notes. Imported DYNAMICALLY by `worker.js` only for a `kind:'osm'` source. Harness: `node tools/test-synth.mjs`, network-free. |
-| `rules/catalogue.js` | worker+main | `QUESTIONS`, `CURSES`, `INTERPRETATIONS`, `catalogueFor`. Frozen data importing nothing but `lib/core.js`, so `render/deck.js` and `render/strategy.js` read it on the main thread. The size table lives in `gtfs/network.js` as `S1_SIZE_PARAMS`, the radar radii as `S1_RADAR_MILES`. `INTERPRETATIONS`' `map_border_derivation` row is plain data: `text` is the `'reach'` sentence and `byDerivation` holds `{option: '…the box you set on the landing map, with no padding…'}`; `buildProvenance` picks between them. A `text` that became a callback would break every main-thread reader that treats this file as data. Also `THERMO_DEGENERATE_SHARE`. `INTERPRETATIONS` rows may carry `lead`, `byDerivationLead`, `groups` and `data`; `CURSES` rows carry `test`. All plain data. |
-| `rules/audit.js` | worker | `answerSignature`, `survivalFractions`, `globalQuestionOrder`, `auditQuestions`, `auditCurses`, `questionCategories` |
-| `rules/score.js` | worker | `ramp`, `rramp`, `plateau`, `tenths`, `scoreFitness`, `fitnessCaps`, `scoreZones`, `rankZones`, `selectDossiers`, `deriveFindings`, `deriveRecommendations`, `buildProvenance(opts, feed, geo, size, asOf, degradations, border = null)`. The trailing `Border` is optional; a caller that omits it gets the `'reach'` interpretation text. The provenance shape gains only `borderSource`; `argv` is untouched because it already echoes each `Options` field as a flag string, and there is no `Options` field for where a box came from. |
+| `rules/catalogue.js` | worker+main | `QUESTIONS`, `CURSES`, `INTERPRETATIONS`, `catalogueFor`, and the Expansion Pack Vol. 1 data `EXPANSION_CURSES` (50 `CurseDef` rows with the expansion fields), `EXPANSION_INTERPRETATIONS` (the `INTERPRETATIONS` row shape and lead rules, ids disjoint from the base list's), `EXPANSION_DECK` (the pack's and the base deck's card counts; the one home of every pack number a house rule or the guide prints), `EXPANSION_DISTANCE_GATES` and `VOL1_GATE_RARE_SHARE`. The base `C()` factory, `CURSES`, `INTERPRETATIONS` and their assertions are untouched by the pack, which has its own factory and its own assertion block. Frozen data importing nothing but `lib/core.js`, so `render/deck.js` and `render/strategy.js` read it on the main thread. The size table lives in `gtfs/network.js` as `S1_SIZE_PARAMS`, the radar radii as `S1_RADAR_MILES`. `INTERPRETATIONS`' `map_border_derivation` row is plain data: `text` is the `'reach'` sentence and `byDerivation` holds `{option: '…the box you set on the landing map, with no padding…'}`; `buildProvenance` picks between them. A `text` that became a callback would break every main-thread reader that treats this file as data. Also `THERMO_DEGENERATE_SHARE`. `INTERPRETATIONS` rows may carry `lead`, `byDerivationLead`, `groups` and `data`; `CURSES` rows carry `test`. All plain data. |
+| `rules/audit.js` | worker | `answerSignature`, `survivalFractions`, `globalQuestionOrder`, `auditQuestions`, `auditCurses`, `auditExpansionCurses(size, geo, gtfsFacts, countryCode, metrics)`, `questionCategories`. `auditExpansionCurses` is a **sibling**, not a mode of `auditCurses`: it returns one `CurseAudit` per `EXPANSION_CURSES` row, in that order, each carrying the four expansion fields, and `worker.js` calls it only when `Options.expansionVol1` is true. `auditCurses`' signature and output are unchanged. |
+| `rules/score.js` | worker | `ramp`, `rramp`, `plateau`, `tenths`, `scoreFitness`, `fitnessCaps`, `scoreZones`, `rankZones`, `selectDossiers`, `deriveFindings`, `deriveRecommendations`, `buildProvenance(opts, feed, geo, size, asOf, degradations, border = null)`. The trailing `Border` is optional; a caller that omits it gets the `'reach'` interpretation text. The provenance shape gains only `borderSource`; `argv` is untouched because it already echoes each `Options` field as a flag string, and there is no `Options` field for where a box came from. `Options.expansionVol1` IS echoed: `argv` gains `--expansion-vol1` when it is true and nothing when it is false, and `Provenance` gains no field for it. `buildProvenance` concatenates `EXPANSION_INTERPRETATIONS` (then sorts) only when `opts.expansionVol1`; `deriveRecommendations` reads `reportParts.expansionVol1` for the ON-only house rules and variants; the curse-name lookup behind `affectLinks` spans `CURSES` and `EXPANSION_CURSES` unconditionally, which is OFF-safe because no base `affects` entry equals an expansion curse id (asserted in `rules/catalogue.js`). |
 
 **Import edges added deliberately.** `rules/score.js` imports `busiestDay` from
 `gtfs/service.js` — the only `rules/` → `gtfs/` edge. Both are worker-side, `worker.js`
@@ -665,7 +665,7 @@ like OSM `admin_level`s but do not mean the same thing.
  * @property {Object<string, Object<string,number>>} zoneInventory // zone_inventory — zoneId → category → count inside the circle
  * @property {Object<string, Object<string,boolean>>} zonePolygonHits // zone_polygon_hits — zoneId → category → polygon intersects circle
  * @property {AdminInfo} admin                                     // admin
- * @property {Object<string, number>} curseCounts                  // curse_counts — curse id → the count its predicate returned
+ * @property {Object<string, number>} curseCounts                  // curse_counts — curse id → the count its predicate returned. Base curse ids only, unless `Options.expansionVol1` (see "Expansion predicates")
  * @property {Object<string, number>} cuisines                     // cuisines — ISO-3166-1 alpha-2 → qualifying restaurants
  * @property {Object<string, LegalSpot[]>} legalSpots              // legal_spots — zoneId → candidate endgame spots, best first
  * @property {OverpassQueryRecord[]} queries                       // queries
@@ -697,6 +697,27 @@ The unavailable form, which `osm/geodata.js` exports as `emptyGeoData(bbox)`
 ```
 
 The worker's `osm_unavailable` degradation is the one record of the failure.
+
+**Expansion predicates.** When, and only when, `collectGeodata`'s `opts.expansionVol1` is
+true, `curseCounts` merges up to six more rows into `geo.curseCounts`, keyed by expansion
+curse id like every other row, and appends three selectors to the `curse-audit` provenance
+row. Every source is a count a base run already holds: **zero new requests**, no
+`GEO_CATEGORIES` entry, no world layer, no density wiring, no world rebuild.
+
+| Curse id | Predicate | Source already in hand |
+|---|---|---|
+| `bargain_hunter` | `shop` | the base `shop` predicate |
+| `curious_explorer` | `museum` | `geo.counts.museum` (named museums only) |
+| `grass_toucher` | `animal_habitat` | the base `animal_habitat` predicate |
+| `planespotter` | `commercial_airport` | `geo.counts.commercial_airport` |
+| `pomologist` | `grocery` | the base `grocery` predicate |
+| `seabird` | `water_or_coast` | the base `water` predicate **plus** `geo.counts.coastline` |
+
+A row is written only when its source is present, and the `water_or_coast` sum only when
+**both** terms are: absent stays absent, never zero (§(f) rule 3). The base
+`CURSE_PREDICATE_MAP`, its selectors and its key order are untouched, and with the flag
+off none of these tables is read. The four distance-gated expansion curses are not here at
+all: they are decided in `rules/audit.js` from `metrics` and `geo.bbox` (§(f) rule 9).
 
 The manifest also lists **`transit_route`** — assembled OSM route relations
 (subway/train/light_rail/tram/monorail/funicular), one MultiLineString feature per
@@ -765,17 +786,23 @@ the worker's ordinary per-source catch.
  */
 
 /**
- * @typedef {Object} CurseDef        // class CurseDef. One of the 24 curses.
- * @property {string} id             // id
- * @property {string} name           // name
- * @property {1|2|3|4} tier          // tier — 1 rulebook-explicit … 4 not map-contingent
- * @property {string} cardText       // card_text
- * @property {string} castingCost    // casting_cost
- * @property {string[]} blocks       // blocks
+ * @typedef {Object} CurseDef        // class CurseDef. One of the 24 base-deck curses (CURSES), or
+ *                                    // one of the 50 Expansion Pack Vol. 1 curses (EXPANSION_CURSES).
+ * @property {string} id             // id — snake_case, dot-free; unique across both lists, and disjoint from question and interpretation ids
+ * @property {string} name           // name — unique across both lists. Every name starts 'Curse of the ' except 'Curse of Featherless Flight'; shorteners strip /^Curse of (the )?/
+ * @property {1|2|3|4} tier          // tier — 1 rulebook-explicit … 4 not map-contingent. No expansion curse is tier 1: the pack publishes no removal line
  * @property {string|null} predicateKey // predicate_key — curse-predicate key, or null
- * @property {string} removalRule    // removal_rule — plain words, printed folded under the row
- * @property {string} quote          // quote — verbatim rulebook trigger, tier 1 only
+ * @property {string} removalRule    // removal_rule — plain words, printed folded under the row. THIS TOOL'S wording of the one deciding condition, never the card's
  * @property {string} test           // at most 8 words, tier 1–2; '' otherwise
+ * // Expansion rows only — a base row has none of these three keys:
+ * @property {'vol1'} [pack]         // which pack the curse ships in
+ * @property {boolean} [spending]    // casting or obeying it costs money; drives §08's no-spending switch
+ * @property {1|2} [minSeekers]      // 2 ⇒ it does nothing with a single seeker. Never a removal reason
+ *
+ * These are ALL the fields. A CurseDef holds no card text, no casting cost, no `blocks` list
+ * and no rulebook quote — earlier revisions of this typedef listed `cardText`, `castingCost`,
+ * `blocks` and `quote`, which the catalogue never carried. Card faces live only on the cards:
+ * do not add a field that would hold one.
  */
 
 /**
@@ -816,8 +843,17 @@ the worker's ordinary per-source catch.
  * @property {string} why            // why — explainText(explain.lead, explain.detail)
  * @property {Explain} explain @property {Fact[]} facts
  * @property {DegradeCode|null} degrade @property {string|null} interpId
+ * // Expansion rows only (auditExpansionCurses). A base row has NONE of these four keys, and
+ * // `#curses-data` writes them only on rows that carry them, so an OFF block is unchanged:
+ * @property {'vol1'} [pack]         // how every renderer tells an expansion row from a base row
+ * @property {boolean} [spending]    // copied from the CurseDef; §08's no-spending switch reads this, never an id list
+ * @property {boolean} [unmeasured]  // the need is real but no fetched data measures it; `count` is null with NO degrade
+ * @property {boolean} [unsettled]   // the card's cost is not settled by the sources at this game size
  */
 ```
+
+**An expansion row is never `'player-choice'`**, and is `'remove'` only through a distance gate
+(§(f) rule 9). Its `interpId` names an `EXPANSION_INTERPRETATIONS` row.
 
 ### Scoring layer
 
@@ -1038,7 +1074,11 @@ the worker's ordinary per-source catch.
  * @typedef {Object} Recommendation  // one element of Report.recommendations — deriveRecommendations().
  * The house rules whose preconditions hold, in fixed priority order. ONE RULE ALWAYS FIRES:
  * agree the safety exclusions — the rulebook demands that conversation and explicitly
- * refuses to automate the polygon.
+ * refuses to automate the polygon. With `expansionVol1` true, `hand_limit` and
+ * `no_spending_toggle` take ON wording (the first also moves to basis 'interp') and five ids
+ * can join, at priorities no base rule uses: `vol1_two_seekers` 47, `vol1_deck_mix` 48,
+ * `vol1_unsettled_cards` 49, `vol1_percent_bonuses` 63, `vol1_time_traps` 65. With it false
+ * every rule's text, lead, detail, facts and basis are the base strings.
  * @property {string} id @property {number} priority @property {boolean} required
  * @property {string} text // the full chat-ready rule; the copied checklist reads only this
  * @property {string} evidence // provenance string for report.json; never rendered
@@ -1057,7 +1097,7 @@ the worker's ordinary per-source catch.
  * @property {Array<{name:string,url:string,timezone:string}>} agencies
  * @property {string} generator @property {string} version
  * @property {FeedSourceRow[]} feeds               // one row per input feed, in merge order. Length 1 for an ordinary run.
- * @property {string[]} argv                       // in the browser: a synthesised echo of the Options form. A merged run echoes one `--feed <label>` per source instead of the single positional.
+ * @property {string[]} argv                       // in the browser: a synthesised echo of the Options form. A merged run echoes one `--feed <label>` per source instead of the single positional. `--expansion-vol1` is present only when `Options.expansionVol1` is true.
  * @property {OverpassQueryRecord[]} overpass      // sorted by (key, cacheKey)
  * @property {boolean} osmAvailable @property {string[]} osmNotes
  * @property {Object<string, number|null>} adminLevels   // '1'..'4'
@@ -1077,6 +1117,8 @@ the worker's ordinary per-source catch.
  *   // labels are prefixed 'Radar · ' / 'Thermometer · ' because the two share labels.
  *   // `applies` is false only for an `osm_synth_*` row on a run with no synthesized
  *   // source; such rows still print, grouped.
+ *   // The nine `vol1_*` rows (EXPANSION_INTERPRETATIONS) are in the list only when
+ *   // `Options.expansionVol1` is true, sorted in with the rest.
  * @property {string[]} degradations
  */
 ```
@@ -1086,7 +1128,7 @@ the worker's ordinary per-source catch.
 ```js
 /**
  * @typedef {Object} Report          // class Report. Everything the renderers consume.
- * @property {Options} opts                       // opts
+ * @property {Options} opts                       // opts — carries `expansionVol1` on every run; the one field OFF identity excludes (§(c))
  * @property {Feed} feed                          // feed — `tables` MAY be dropped before postMessage; nothing after `provenance` reads it
  * @property {{lat0:number,lon0:number}} proj     // proj — WIRE FORM; rebuild with Projection.from()
  * @property {GameSize} size                      // size
@@ -1104,7 +1146,7 @@ the worker's ordinary per-source catch.
  * @property {QuestionAudit[]} questions          // questions
  * @property {string[]} questionOrder             // question_order — k question ids, greedy
  * @property {number[]} questionFunnel            // question_funnel — k+1 entries. funnel[0] is n (the whole zone universe); funnel[i] is the surviving block size after the i-th question. MEDIUM reads 319 → 159 → 80 → 42 → 23. RENDER AS A CHAIN, do not zip against questionOrder.
- * @property {CurseAudit[]} curses                // curses
+ * @property {CurseAudit[]} curses                // curses — the 24 base rows in CURSES order; then, only when `opts.expansionVol1`, the 50 Vol. 1 rows in EXPANSION_CURSES order. Base rows are the same objects either way.
  * @property {Fitness} fitness                    // fitness
  * @property {Object<string, ZoneScore>} zoneScores // zone_scores — zoneId → ZoneScore. Sort keys before iterating.
  * @property {string[]} rankedZoneIds             // ranked_zone_ids — best first
@@ -1145,6 +1187,7 @@ Fields dropped as meaningless in a browser: `out_dir`,
  * @property {number} boardSlackS        // board_slack_s
  * @property {boolean} offline           // offline — a cache miss is a hard error instead of a fetch
  * @property {boolean} refresh           // refresh — ignore cached responses and refetch
+ * @property {boolean} expansionVol1     // audit the Expansion Pack Vol. 1 hider cards too. false or absent ⇒ the base game, exactly
  */
 
 export const DEFAULT_OPTIONS = {
@@ -1164,14 +1207,36 @@ export const DEFAULT_OPTIONS = {
   boardSlackS: 0,          // BOARD_SLACK_S
   offline: false,
   refresh: false,
+  expansionVol1: false,
 };
 ```
+
+**`expansionVol1` and OFF identity.** The key is in all three default copies (`app.js`
+`DEFAULT_OPTIONS`, `worker.js` `DEFAULT_PIPELINE_OPTIONS`, and the block above), so
+`Report.opts` carries it on every run. With it `false` or absent, **everything else is
+byte-identical to a build without the option**: the `Report` minus `opts`, every stage
+payload (`geo.curseCounts` and the `curse-audit` provenance row included), provenance,
+recommendations, the log and progress streams, the network requests, and every renderer's
+markup. "OFF identity" always means *the report minus `opts`*. The page has one more
+deliberate exception: on every run, OFF included, §08 ends with the re-run offer block
+(`#expansion-rerun`, `#expansion-note`; §(d)), the last child of `section#curses`. It is
+`renderExpansionRerun`'s string, not `renderCurses`'s, and every other renderer's string,
+`renderCurses`' included, is unchanged. Every expansion branch is
+gated on `Boolean(opts.expansionVol1)`; `tools/smoke.mjs`'s `EXPANSION:` line holds the
+gate by re-running with the flag explicitly `false`. With it `true`, the run adds curse
+rows, house rules and interpretation rows (below) and **no** question, score, zone, request
+or stage. The page control is a static `wa-switch#opt-expansion`
+(`data-opt="expansionVol1"`) in `index.html`'s landing panel between `#byo` and
+`#advanced`, inside `form[data-role=runform]` and outside `[data-role=pickerbody]`, which
+`app.js` replaces wholesale. It is named for Vol. 1 because a second pack exists.
+`EXPANSION.md` is the reference for the pack's rules and sources.
 
 Normalisation the main thread performs before posting:
 `departure` gains `':00'` when it has only one colon; `excludeStops` / `excludeRoutes` are
 sorted and deduped; `borderBbox` must be exactly four numbers or it is an error;
 `worldBaseUrl` must parse as an http(s) URL or it is an error, and loses any trailing
-slashes (`openWorld` joins with one of its own).
+slashes (`openWorld` joins with one of its own). `expansionVol1` is read like `offline`
+and `refresh`: only a real boolean replaces the default.
 `source` stays a **display string** and is carried in `options`; the inputs themselves
 travel in the `run` message's `sources` list, not inside `options`. On a multi-feed run
 `source` is the labels joined with `' + '`.
@@ -1248,7 +1313,28 @@ reads the key and **removes it before validating**, validates with the same norm
 `initLanding` and calls `startRun(sources, options)`. An invalid, file-bearing, wrong-`v`
 or already-consumed value is ignored and the reader gets the ordinary landing. The feeds
 come back from the IndexedDB zip cache, so run 2 downloads nothing. `note` is chip copy
-for the second run's `#run-history`, not pipeline input: `{prevSize, prevBorderSource, run}`.
+for the second run's `#run-history`, not pipeline input: `{prevSize, prevBorderSource, run,
+prevRun}`, plus `prevExpansionVol1` on a deck re-run (below).
+
+**`jltg.rerun` has exactly two writers**, both in `app.js`, both a reader's button press,
+both the shape above:
+
+| Writer | Button | What changes in `options` |
+|---|---|---|
+| `rerunWithSuggestion` | §05 `#suggest-rerun`, "Re-run with this border" | The suggested `borderBbox` and `borderSource: 'suggestion'`; `sizeOverride` is reset |
+| `rerunWithExpansion` | §08 `#expansion-rerun`, "Re-run with Expansion Pack Vol. 1" / "Re-run without it" | `expansionVol1` is flipped. **Every other option is kept verbatim**, the border and any size override included |
+
+`normaliseRerunOptions` validates `expansionVol1` as a strict boolean; a key it does not
+whitelist is dropped, so without that the flag would vanish on either re-run and on the
+`jltg.lastRun` restore (§(g)). `rerunWithSuggestion` therefore *preserves* the flag. The
+`#run-history` adds one chip, "With Expansion Pack Vol. 1", read from the handoff's own
+`options.expansionVol1` and only when it is `true`, so a border re-run with the flag off
+renders exactly the chips it rendered before. `rerunWithExpansion` alone adds one optional
+boolean to `note`, `prevExpansionVol1` (the flag the first run had; any other type is
+dropped). When it differs from the handoff's flag the run is a deck re-run: the deck chip
+reads "With" or "Without Expansion Pack Vol. 1" and takes the brand colour from the border
+chip, and the previous-run chip ends "with Vol. 1" or "base deck". Nothing else may write
+the key.
 
 `runPipeline(options, source, emit)` also accepts a bare `File` / `Blob` / buffer / URL
 string, or an array of them, as a list of one — the shape `tools/smoke.mjs` uses and the
@@ -1286,6 +1372,11 @@ internally but must flatten before emitting. `Projection` crosses as `{lat0, lon
 
 Notes on the stage payloads:
 
+* **`'rules'` carries the Expansion Pack Vol. 1 curse rows when the pack is on**, appended
+  to `curses` after the base rows (`Report.curses`). `'geo'` then carries up to six more
+  keys in `geo.curseCounts` and three more selectors in the `curse-audit` provenance row.
+  With the pack off both payloads are byte-identical to before. No stage and no preview is
+  added for the pack.
 * **`'score'` re-sends `questions`.** `scoreZones` fills `QuestionAudit.survMean` *in
   place* — it is the only function that sees both the audit rows and the survival table.
   The UI must re-hydrate §07 from the `'score'` copy, not the `'rules'` copy.
@@ -1397,6 +1488,19 @@ Notes on the stage payloads:
   because §05 re-mounts at `geo`. `#suggest-note` ships `role="status"` and
   `tabindex="-1"` because the storage-refusal path (a private window with zero quota)
   writes its explanation there; `app.js` moves focus to it after writing.
+* **§08's re-run block is the same pattern, kept out of `renderCurses`.** `app.js` renders
+  the `curses` section as `renderCurses(r)` with `renderExpansionRerun(r)` inserted before
+  its closing `</section>`, so the block is the last child of `section#curses` and that
+  element stays the single mount root carrying `data-section`, on OFF and ON runs alike.
+  The second emits the one-line prompt (on a run whose flag is on but whose pack audit
+  failed, a sentence saying the pack's curses could not be checked), a `waButton` with id **`expansion-rerun`** (`type="button"`, shipped
+  `disabled` when `report.sourceKinds` includes `'file'`; on an ON run its visible text is
+  "Re-run without it", followed by the pack's name in a visually hidden span) and **`#expansion-note`**
+  (`role="status"`, `tabindex="-1"`), which holds the "needs a URL feed" sentence for a
+  File source and is otherwise empty, ready for the storage-refusal path. It returns `''`
+  whenever `renderCurses` does. Keeping it a separate function is what lets
+  `renderCurses`' own string stay byte-identical on an OFF run. The button is wired by a
+  second **delegated document-level click listener** beside `#suggest-rerun`'s.
 * **Stages 4–7 must still emit when the OSM layer is unavailable**, carrying the
   degradation. See §(f).
 * **`'feed'` seeds `place` with the agency name and no later stage payload replaces it.**
@@ -1625,13 +1729,30 @@ are gone.
 `<span class="cat-tag">`, and every `<td>` an `s4Table` emits carries
 `data-label="<column header>"`, which is what makes the narrow-screen row cards CSS-only
 (`td::before{content:attr(data-label)}` under 720px) instead of a second copy of the
-markup. Both deck tables open on a page size of **25**; `s4Pager` emits nothing at all
-at 25 rows or fewer, and drops "50 at a time" at 50 or fewer. A print takes the window
+markup. §07's table opens on a page size of **25**; `s4Pager` emits nothing at all
+at 25 rows or fewer, and drops "50 at a time" at 50 or fewer. §08's curse table opens on
+**all** rows: with the base deck alone it has 19 rows and never had a pager, and with
+Expansion Pack Vol. 1 on it has 36, where a window of 25 would start four base rows and a
+spending row on page two. A print takes the window
 off through `setDeckPageSize('all')` and puts the reader's own size back afterwards
 (`app.js` `bindPrintDisclosures`), because paper carries the whole deck and a CSS
 override would also reveal the rows the reader's filter excludes. §08's citation index
 (`<ol id="cites">`) sits inside a `wa-details` summarised "All N citations", which
 `openTargeted()` opens when a superscript points inside it.
+
+**§08 with Expansion Pack Vol. 1 on.** One `#ctable`, never a second table and never tabs.
+An expansion row carries `data-pack="vol1"` and a "Vol. 1" `chip()` (icon and word); a base
+row gets **no** `data-pack` attribute, so OFF markup is unchanged. `data-spending` is set
+when the row's `spending` is `true` **or** its id is one of the three base spending ids, so
+the OFF set is exactly those three. The pack filter (`#cpack`: both decks, base, Vol. 1)
+folds into `applyRows`, which already rewrites `data-match` and `hidden` on every row;
+`PAGE_RUNTIME_JS`'s `bindFilter` is unchanged. **Every ON-only string in §08 is gated on
+the rows, not the flag**: it prints only when `report.curses` holds at least one
+`pack === 'vol1'` row, because the flag can be on while the rules stage has not landed or
+the expansion audit failed (§(f) rule 9). Strings that read only `EXPANSION_DECK` (the hero
+chip, §09's source row, the footer credit, the guide's deck and hub lines) gate on
+`report.opts.expansionVol1`. Every pack number is formatted from `EXPANSION_DECK` or
+counted from `report.curses`; no renderer hard-codes one.
 
 **The report's sticky offset is `--sticky-top`**, declared on `:root` and on `wa-page` as
 `calc(var(--header-height, 4rem) + var(--subheader-height, 3rem))` — the two heights
@@ -1681,8 +1802,10 @@ catch geo = emptyGeoData(border.bbox)
 ```
 
 **There is no `else`.** The geo phase is unconditional. An unavailable OSM layer costs 37
-of the 80 questions, 16 of the 24 curses and the whole `E` and `A` axes (30 of 100
-points): a third of the report is a failure to disclose, not a mode to offer. The ONLY way
+of the 80 questions, 16 of the 24 base-deck curses and the whole `E` and `A` axes (30 of 100
+points): a third of the report is a failure to disclose, not a mode to offer. With
+Expansion Pack Vol. 1 on it also costs the count behind 6 of the pack's 50 curses, so 22
+of the 74 rows. The ONLY way
 to reach `geo.available === false` is the catch. A caller that must run without the
 network points `worldBaseUrl` at a host that cannot resolve; `tools/smoke.mjs` does, which
 keeps its 19 golden numbers offline.
@@ -1700,8 +1823,21 @@ Rules that follow from it, and that every module must obey:
    * `auditQuestions` — every OSM-backed question gets `status: 'unknown'` (never `'dead'`,
      never `'degenerate'`), `instances: null`, `coverage: null`, and a `why` that says the
      layer was unavailable. GTFS-only questions are audited normally.
-   * `auditCurses` — every OSM-predicate curse gets `action: 'player-choice'` with
-     `count: null`. GTFS-decided curses (e.g. `u_turn`) are audited normally.
+   * `auditCurses` — every OSM-predicate curse gets `count: null` and
+     `degrade: 'osm_unavailable'`, and **none is removed**: `0` is the only count that
+     removes a curse, and absent is not zero (rule 3). The action follows the tier. A
+     tier-1 or tier-2 row whose removal test could not be applied is `'warn'`
+     (`bridge_troll`, `distant_cuisine` and the other tier-2 rows); a tier-3 row stays
+     `'keep'`. `'player-choice'` is **not** a degraded state: `egg_partner` and
+     `impressionable_consumer` carry it on every run, layer or no layer, because the
+     rulebook leaves them to the group. `unguided_tourist` reads the country, so it is
+     `'warn'` with the same code when the country could not be resolved. Curses with no
+     predicate are untouched, and GTFS-decided curses (e.g. `u_turn`) are audited normally.
+   * `auditExpansionCurses` — the six count rows (`bargain_hunter`, `curious_explorer`,
+     `grass_toucher`, `planespotter`, `pomologist`, `seabird`) get `count: null`,
+     `action: 'keep'` and `degrade: 'osm_unavailable'`. The four distance gates still
+     decide, from `metrics` and `geo.bbox`, which `emptyGeoData` keeps. Every other row is
+     unaffected. See rule 9.
    * `scoreFitness` / `scoreZones` — OSM-backed metrics get `available: false`, which
      **drops them from the denominator**. Degradation is drop-and-renormalise, **never
      impute**. If more than 40% of the 100 points are unavailable, `Fitness.score` is
@@ -1750,6 +1886,39 @@ Rules that follow from it, and that every module must obey:
    an icon or a variant. A degradation chip is always visible; only its explanation folds.
    §09's "What this data does not know" prints every `Report.degradations` sentence in full
    and folds only `limit`-family note text.
+9. **The Expansion Pack Vol. 1 audit degrades on its own, and never removes on a count.**
+   It runs only when `Options.expansionVol1` is true and the base audit produced rows, in
+   its **own** `try`/`catch` after the base rules block. A throw there appends no row and
+   posts `'The Expansion Pack Vol. 1 curses could not be checked, so only the base deck is
+   listed.'` with its own code, `expansion_audit_failed` (not `audit_failed`, whose label
+   names the question audit, which succeeded); the base rows, the fitness score and the zone
+   ranking are exactly an OFF run's. The ON-only house rules that read only
+   `EXPANSION_DECK` still fire. Inside the audit, every row is one of four kinds:
+   * **Gate** (tier 2: `blind_wanderer`, `freewheeler`, `landline`, `plagued_word`). A
+     non-OSM predicate, `distance_gate`, exempt from the `osm_not_queried` degrade the way
+     `u_turn` is. The gate is the SHORTER, in metres, of the card's mile and kilometre
+     printings for `size.name` (`EXPANSION_DISTANCE_GATES`). The reach is
+     `max(metrics.diameterM + 2 × size.zoneRadiusM, diagonal of geo.bbox + size.zoneRadiusM)`.
+     `gate > reach`, strictly ⇒ `'remove'`; `gate ≥ VOL1_GATE_RARE_SHARE × reach` ⇒
+     `'warn'`; otherwise `'keep'`. Missing `metrics`, a non-finite diameter or radius, or
+     a `geo.bbox` that is not four finite numbers ⇒ `'warn'` with degrade `not_evaluated`
+     and **no** removal. `count` is always `null`. The reach assumes the seekers stay
+     inside the border, which is an interpretation (`vol1_distance_gates`).
+   * **Count** (tier 3, six rows). `count` is `geo.curseCounts[id]`, or `null` when the
+     key is absent. `0` ⇒ `'warn'`; `> 0` ⇒ `'keep'`; `null` ⇒ `'keep'` with
+     `osm_not_queried` or `osm_unavailable`. **Never `'remove'`**: these costs are
+     conditions on the seekers' position and reach past the border, so a zero inside it
+     proves nothing (`vol1_counts_warn_only`). This narrows the in-border rule for these
+     six rows only; base rows keep the stricter reading.
+   * **Unmeasured** (tier 3, seven rows, `predicateKey: null`, `unmeasured: true`).
+     `'keep'`, `count: null`, `degrade: null`, and a predicate string that says what is
+     not measured. Never an invented count, and never a degrade: nothing was attempted.
+   * **Static** (tier 4, 33 rows). `'keep'`, predicate `'not map-contingent'`.
+
+   `unsettled` is `true` on `five_minute_king` and `untethered_spirit` at every size and
+   on `express_route` only when `size.name !== 'small'`. No cost value is printed for any
+   of them. Player count is never a removal reason: the four `minSeekers: 2` curses stay
+   `'keep'` and a house rule lists them.
 
 ---
 
@@ -1773,7 +1942,7 @@ back.
 | Mount point | Inside `<wa-page>`, as a sibling of `<main>`, in the default slot. **The root is a `<section>`**: `wa-page` pads only `main` and `section` in its default slot, and `wa-page > section` is in the one measure rule in `styles.css` (`:where(main, wa-page > section, …)`) that gives the `--content-width` cap, centring and gutter. A `<div>` root renders flush and full-bleed. Not `main`, because `body[data-view='strategy']` hides `wa-page > main`. |
 | Kept out of `PAGE_RUNTIME_JS` | Nothing about this view is added to `PAGE_RUNTIME_JS` and the view ships no JSON block, so nothing is added to the blocks written by `writeDataBlocks` either. Its wiring lives in module code (`render/simulator.js`, `initStrategy`). |
 | Data source | `state.report` in memory. The answer matrix (`answerSignature` / `survivalFractions`) is worker-local and is **not** needed: the guide recomputes answers client-side by haversine (`answerFor`). `report.geo.pois` crosses `postMessage` whole, as rich `{lon, lat, name, …}` POIs. |
-| Re-runs and the URL | "Re-run with this border" (§05) hands the next document load its inputs through the sessionStorage key `jltg.rerun` (§(d)), **never through the URL** — nothing a reader could bookmark into a run they did not ask for. `resetToLanding()` remains a plain reload of a fragment-less, query-less URL; `boot()` has already removed the key, so Reset from run 2 is the ordinary landing and never a replay. |
+| Re-runs and the URL | "Re-run with this border" (§05) and "Re-run with Expansion Pack Vol. 1" / "Re-run without it" (§08) each hand the next document load its inputs through the sessionStorage key `jltg.rerun` (§(d)), **never through the URL** — nothing a reader could bookmark into a run they did not ask for. `resetToLanding()` remains a plain reload of a fragment-less, query-less URL; `boot()` has already removed the key, so Reset from run 2 is the ordinary landing and never a replay. |
 | Id namespace | **Every id inside the view is prefixed `s-`**, the root `#strategy` excepted. Without the prefix, bare ids collide in a single document (`#sources` with §09, `#top` with the report hero, `#axis-*` with §04's accordion). The `s-` prefix is also what keeps `PAGE_RUNTIME_JS`'s `openTargeted` from opening a report disclosure on a guide fragment. |
 | Controls | The three mutually-exclusive rows — `#s-modes`, `#s-radius`, `#s-category` — are `wa-radio-group`s of `appearance="button"` radios, the same pair `s4ChipGroup` (`render/deck.js`) builds for the report's filter rows, read through the group's `value` on `change`. `s4ChipGroup` cannot be reused because it cannot disable an option. A dead option is a `disabled` radio **and** a printed reason; options sharing one reason are named together beside that reason, printed once, since a disabled control is not focusable and its `title` is reachable only by hovering. Never express the selection by rewriting `appearance`. |
 | Seeker placement | Pointer **and** keyboard. The map click and marker drag are pointer-only, so a "Place seekers at …" `wa-button` in `#s-opts` (thermometer: "Leg: … → selected zone", accessible name "Run the leg from … to the selected zone") and a focusable marker element that the arrow keys nudge cover the keyboard path. Without one of these every question mode is stuck on its "click the map" prompt for a keyboard user. |

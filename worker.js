@@ -45,7 +45,7 @@ import {
 import { catalogueFor } from './rules/catalogue.js';
 import {
   answerSignature, survivalFractions, globalQuestionOrder, auditQuestions,
-  auditCurses, seekerSample, questionCategories,
+  auditCurses, auditExpansionCurses, seekerSample, questionCategories,
 } from './rules/audit.js';
 
 // `rules/score.js` (CONTRACT.md §(a)) is imported dynamically so its absence
@@ -80,6 +80,8 @@ const DEFAULT_PIPELINE_OPTIONS = Object.freeze({
   boardSlackS: BOARD_SLACK_S,
   offline: false,
   refresh: false,
+  // Expansion Pack Vol. 1. False or absent is the base game, byte for byte.
+  expansionVol1: false,
 });
 
 /**
@@ -752,6 +754,22 @@ export async function runPipeline(options, source, emit) {
       + 'are incomplete.', 'audit_failed');
   }
 
+  // Expansion Pack Vol. 1's curses, appended after the base rows. Its own guard, so a
+  // throw here cannot take the base audit, the signatures or the question order with it.
+  // Skipped when the base audit produced no rows: expansion rows are never listed alone.
+  if (opts.expansionVol1 && curses.length) {
+    try {
+      curses = curses.concat(
+        auditExpansionCurses(size, geo, gtfsFacts, geo.admin.countryCode, metrics),
+      );
+    } catch (err) {
+      nonFatal('rules', err);
+      log('warn', `rules (expansion): ${(err && err.message) || err}`);
+      degrade('The Expansion Pack Vol. 1 curses could not be checked, so only the base deck '
+        + 'is listed.', 'expansion_audit_failed');
+    }
+  }
+
   post({
     type: 'stage',
     stage: 'rules',
@@ -805,6 +823,7 @@ export async function runPipeline(options, source, emit) {
       findings = score.deriveFindings(fitness, metrics, questions);
       recommendations = score.deriveRecommendations({
         metrics, fitness, size, hub, border, curses, questions, feed,
+        expansionVol1: Boolean(opts.expansionVol1),
       });
     } catch (err) {
       nonFatal('score', err);

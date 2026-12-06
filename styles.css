@@ -606,6 +606,9 @@ body[data-state='landing'] wa-page { --menu-width: 0px; }
    `#suggest-note` is the file sentence or the storage-fallback sentence, and empty
    the rest of the time; an empty paragraph would still be a gap in the stack. */
 #border-suggest #suggest-note:empty { display: none; }
+/* §08's `#expansion-note` is the same paragraph for the pack re-run: the file sentence,
+   the storage-fallback sentence, or empty. */
+#expansion-note:empty { display: none; }
 
 /* ---- the landing stage: the map IS the page (2026-09-01) ------------------
    `#picker` is a ONE-CELL GRID the height of the viewport under the header.
@@ -803,6 +806,10 @@ body[data-state='landing'] main { max-inline-size: none; padding: 0; }
    inline-flex host, turning blank space into a toggle for a real analysis option. */
 #advanced wa-switch::part(hint) { max-inline-size: 72ch; margin-block-start: var(--wa-space-3xs); }
 #advanced wa-switch::part(switch) { align-self: start; }
+/* The Expansion Pack Vol. 1 switch sits in the panel between #byo and #advanced, so the
+   two rules above do not reach it; same corrections, same reasons. */
+#opt-expansion::part(hint) { max-inline-size: 72ch; margin-block-start: var(--wa-space-3xs); }
+#opt-expansion::part(switch) { align-self: start; }
 /* The slotted icon is light DOM; the card's icon is ::part(file-icon) and is left
    alone, so this only ever hits the one in the zone. */
 #dropzone > [slot="dropzone"] { align-items: center; }

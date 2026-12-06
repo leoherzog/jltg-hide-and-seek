@@ -429,6 +429,18 @@
                </div>
               </wa-details>
 
+              <!-- The one run option outside Advanced, because it changes what the report
+                   checks rather than how the map is measured. Static markup on purpose:
+                   it must stay inside form[data-role=runform] (`readOptions` reads
+                   `[data-opt="expansionVol1"]`) and outside [data-role=pickerbody],
+                   which app.js overwrites. The hint is the switch's own `hint` slot, a
+                   DIRECT child, as on #opt-refresh; it names no count because static
+                   HTML cannot read EXPANSION_DECK. Its reading width comes from
+                   `#opt-expansion::part(hint)` in styles.css. -->
+              <wa-switch id="opt-expansion" data-opt="expansionVol1" name="expansionVol1" size="s">Play with Expansion Pack Vol. 1
+                <span slot="hint" class="wa-caption-xs wa-color-text-quiet">Adds the pack's curses to the deck check and its new cards to the house rules. The questions stay the same.</span>
+              </wa-switch>
+
               <wa-details summary="Advanced" id="advanced" appearance="plain">
                 <div class="wa-stack wa-gap-l">
                   <!-- Eight fields are inferred and ship blank; departure time, board
