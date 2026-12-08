@@ -190,8 +190,8 @@ prints the map's reach in the gate's own unit, miles or kilometres. Interpretati
 
 Four of these counts (Archaeologist, Bargain Hunter, Pomologist, Post Office) come from count-only
 layers built for the pack; the other four reuse data every run already reads. "Older map files"
-means a world built before those four layers joined the build table: see "When the next world build
-lands" below.
+means a world built before those four layers joined the build table: see "When the four layers landed"
+below.
 
 **None of them is removed on a zero**, because none of those zeros proves the card uncastable:
 
@@ -274,26 +274,27 @@ map app or judge their own area.
   does not, for the two reasons above: its reach crosses the border and its definition of water is
   wider than the layer.
 
-### When the next world build lands
+### When the four layers landed
 
 The four pack layers (`curse_fruit_source`, `curse_historic_structure`, `curse_post_office`,
-`curse_retail_shop`) are in the build table, but a world only carries them once it has been built
-from that table.
+`curse_retail_shop`) are in the build table, and a world carries them only once it has been built
+from that table. The first such world was published on 2026-12-07 (`world-rebuild.yml` run
+47694661277, planet 2026-12-05).
 
-- **Before it.** The published world has 39 layers and none of the four. Post Office and
-  Archaeologist are listed as not measured; Pomologist and Bargain Hunter count groceries and shops,
-  with the wording they had before the layers existed; Hide-And-Seek-Ception is already measured,
-  because it needs no map data. An on run makes no new request and logs one warning per missing
-  layer.
-- **After it.** The next `world-rebuild.yml` run (monthly, or dispatched) publishes a world with 43
-  layers. All eight count rows are counted, and an on run reads four more layers, whose cost has
-  not been measured and must be re-measured then.
-- **Throughout.** An off run is unchanged, before and after.
+- **Older map files.** A world published before then has 39 layers and none of the four. Post
+  Office and Archaeologist are listed as not measured; Pomologist and Bargain Hunter count groceries
+  and shops, with the wording they had before the layers existed; Hide-And-Seek-Ception is still
+  measured, because it needs no map data. An on run makes no new request and logs one warning per
+  missing layer.
+- **The live world.** 43 layers. All eight count rows are counted, and an on run reads four more
+  layers: on the reference border, 20 more range requests and ~160 kB (321 requests and 14,697 kB
+  on, 301 and 14,538 kB off).
+- **Throughout.** An off run is unchanged.
 
-A `world-merge.yml` run on its own before the feature shards are rebuilt is refused: the shards in
-R2 were built before these layers existed, so their manifests carry no layer-table stamp naming
-them, and merging them would publish the four layers as real zeros. Refresh admin or transit
-through the rebuild, not a standalone merge.
+A standalone `world-merge.yml` run is refused while any shard in R2 was built from an older table:
+that shard's manifest carries no layer-table stamp naming the four layers, and merging it would
+publish them as real zeros there. Every shard was rebuilt for the 2026-12-07 world and carries
+the stamp, so a standalone merge passes that check again.
 
 ---
 
@@ -504,7 +505,7 @@ Every off-run house rule is literally unchanged.
 With no OpenStreetMap layer, the eight count rows keep with no count and degrade
 `osm_unavailable`. A run that cannot read the map files cannot tell which world it would have
 read, so all eight print their own selectors; but against a world merged before the Vol. 1
-layers, the published one until the next rebuild, only six of them had a count to lose, since
+layers (any published before 2026-12-07), only six of them had a count to lose, since
 Post Office and Archaeologist are listed as not measured there anyway. The four gates and
 Hide-And-Seek-Ception still decide, from the map's width, the border and the feed.
 

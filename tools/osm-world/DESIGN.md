@@ -1360,16 +1360,41 @@ manifest, `prune-shards.py` reads only `layers`, and the client never sees it.
 Totals: a full `build.py` run logs **41** manifest layers (31 categories, 9 count-only, the
 density grid), up from 37; a world merged from this table has **43** (adding `admin` and
 `transit_route`), up from 39; `world-merge.yml`'s layer matrix has 40 jobs, up from 36. The
-live world stays at 39 until a rebuild. `world-rebuild.yml` runs monthly from `main` (06:00
-UTC on the 3rd), so the next scheduled build picks the table up without a manual dispatch;
-until then a full standalone merge is refused by the stamp check.
+live world went from 39 to 43 layers with `world-rebuild.yml` run 47694661277, published
+2026-12-07 from the 2026-12-05 planet. Every shard in R2 now carries the stamp, so a full
+standalone merge passes the stamp check again.
 
-### What is NOT measured yet
+### Measured on the first build (2026-12-07)
 
-- **The four layers at planet scale.** No feature count or byte figure exists. From the
-  taginfo counts above, roughly 8.5M rows before dedup (retail ~5.7M, historic ~1.9M, fruit
-  ~0.7M, post ~0.23M): an estimate, not a measurement.
-- **Feature-shard wall clock and runner disk.** Each feature shard now runs four more
+Run 47694661277 was the first to build the four layers. Geofabrik refused 17 shard jobs on the
+first attempt; `world-rebuild-retry.yml` cleared them in two more (17 → 2 → 0), and the merge
+published 43 layers. All four layers came through osmium and `ogr2ogr` on every shard.
+
+| layer | features | world | 87 feature shards |
+| --- | ---: | ---: | ---: |
+| `curse_retail_shop` | 5,737,333 | 703.8 MB | 706.7 MB |
+| `curse_historic_structure` | 1,901,879 | 233.3 MB | 241.2 MB |
+| `curse_fruit_source` | 701,326 | 86.0 MB | 86.5 MB |
+| `curse_post_office` | 229,992 | 28.2 MB | 28.4 MB |
+
+- **Planet scale.** 8.57M features in all, against the ~8.5M taginfo estimate above. Every
+  feature shard lists all four except `antarctica`, which has no fruit source and so omits
+  that layer as empty.
+- **R2 bytes.** 1.05 GB in `world/` (1.9% of the 55.34 GB world) and 1.06 GB more under
+  `shards/feature/`: about 2.1 GB at rest. Superseded world files are still pruned after each
+  merge, so this does not accumulate.
+- **The client's ON budget.** On the reference border, from the `world files:` log line of a
+  `runPipeline` run: 301 range requests and 14,538 kB with the pack off, 321 and 14,697 kB with
+  it on. The pack adds 20 requests and ~160 kB. Re-measure it; never derive it by arithmetic.
+- **Feature-shard job time**, download included. `canada` took 230 min against 217 min in the
+  2026-12-04 rebuild (run 47431600282), inside the 360-minute job. Across the 71 shards timed
+  in both runs, total job time was 0.86× the earlier run's: download speed varies more than
+  the four extra passes cost, so job time does not isolate them.
+
+### Still not measured
+
+- **Per-layer build time and runner disk.** Job time (above) includes the download and
+  does not isolate the four passes. Each feature shard now runs four more
   `tags-filter` / export / `ogr2ogr` passes, `curse_retail_shop` being a second full
   `nwr/shop` export, and the stage-1 intermediate grows by about 1.9M historic objects plus
   post offices and their references. The long pole was already marginal: `canada` took
@@ -1384,30 +1409,25 @@ until then a full standalone merge is refused by the stamp check.
   (each layer's `──` log line is timestamped) and the disk high-water mark; the ratio
   extrapolates to `canada`, an estimate. Measuring `canada` itself needs the canary's
   timeout raised for that one dispatch, or a one-shard feature-only run.
-- **R2 bytes** of the four layers.
-- **The client's ON budget.** With the pack on, a world that lists the four layers costs a
-  reader header and an R-tree walk per layer. That figure must be re-measured after the
-  rebuild, never added by arithmetic to the measured pack-off budget (~18 s, ~303 range
-  requests, ~14.7 MB), which stays true.
-- **No end-to-end run.** When the table landed, neither `make-test-world.py` /
+- **Byte identity of the existing layers.** When the table landed, neither `make-test-world.py` /
   `test-pipeline.mjs` (they need osmium and GDAL, which the machine that wrote it lacked)
   nor an A/B on one small extract (`build.py` at a32256f, then the new tree, same tool
   versions, comparing the 36 existing layers by manifest sha256 or `fgb-equal.sh`) had been
   run. A fixed extract is the only place the byte identity of the existing layers can be
-  observed rather than argued, and until one of these runs the first real exercise of the
-  four layers through osmium and `ogr2ogr` is the production rebuild. What can run without
+  observed rather than argued. The 2026-12-07 rebuild ran the four layers through osmium and
+  `ogr2ogr` on every shard, but on a newer planet, so it cannot show that. What can run without
   them does: `test-update.py` runs `export_layer` with osmium stubbed and checks the config
   each of the four layers hands `osmium export`, so a lost `extra_tags` (which would fold
   `curse_historic_structure`'s `where` to None in every shard and publish a planet-wide
-  `features: 0`) fails without GDAL. Before the scheduled rebuild, run `make-test-world.py`
-  and `test-pipeline.mjs` on a machine with osmium and GDAL, or the one-extract A/B above.
+  `features: 0`) fails without GDAL. To observe it, run `make-test-world.py` and
+  `test-pipeline.mjs` on a machine with osmium and GDAL, or the one-extract A/B above.
 
-**Before and after the next build.** Before it, the published world has 39 layers and none
+**Older worlds and the live one.** A world published before 2026-12-07 has 39 layers and none
 of the four: an ON run makes no new request, logs one warning per missing layer, answers
 Pomologist and Bargain Hunter from the `grocery` and `shop` counts with their old wording,
-and lists Post Office and Archaeologist as not measured. After it, the world has 43 layers,
-all eight Vol. 1 count curses are counted, and an ON run reads four more layers at an
-unmeasured cost. An OFF run is the same throughout.
+and lists Post Office and Archaeologist as not measured. The live world has 43 layers, all
+eight Vol. 1 count curses are counted, and an ON run reads four more layers at the cost
+measured above. An OFF run is the same throughout.
 
 ## Baselines (kadro, `~/osm-builds/` — outside the Syncthing-synced tree; keep)
 

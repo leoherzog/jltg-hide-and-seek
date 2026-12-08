@@ -767,11 +767,11 @@ category layer absent or unread), still names the fallback in `curseSources`, wi
 `curseCounts` entry, so the row prints the fallback's words with no count, as it did before
 the Vol. 1 layers existed. Rows and sources land together or not at all.
 
-**Requests.** None with the flag off. None on a world that lacks the four layers (the live
-world until the next world build: no reader is opened for an absent layer). On a world that
-lists them, a reader header and an R-tree walk per layer, through the same FIFO gate; that
-ON-path cost has not been measured and must be re-measured after the rebuild, never added to
-the measured pack-off budget by arithmetic. These reads are not announced through
+**Requests.** None with the flag off. None on a world that lacks the four layers (any world
+published before 2026-12-07: no reader is opened for an absent layer). On a world that lists
+them, a reader header and an R-tree walk per layer, through the same FIFO gate. Measured on the
+2026-12-07 world, that is 20 range requests and ~160 kB on the reference border (321 requests
+and 14,697 kB on, 301 and 14,538 kB off). Re-measure it; never derive it by arithmetic. These reads are not announced through
 `onProgress`: they run after the curse phase has finished, so the progress stream is the
 base one.
 

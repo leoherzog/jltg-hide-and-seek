@@ -235,14 +235,15 @@ Post Office and Archaeologist have no count to lose). A harness that must run of
 `tools/smoke.mjs`.
 
 OpenStreetMap features come from prebuilt **FlatGeobuf** files in Cloudflare R2
-(`https://map.jltg.herzog.tech/world`: 39 layers in the world published before Expansion Pack
-Vol. 1's four count-only curse layers joined the build table, 43 in a world built from the current
-table), read with HTTP Range requests against the packed Hilbert R-tree in each file's header. There
+(`https://map.jltg.herzog.tech/world`: 43 layers since the 2026-12-07 rebuild; a world merged
+before Expansion Pack Vol. 1's four count-only curse layers joined the build table has 39), read
+with HTTP Range requests against the packed Hilbert R-tree in each file's header. There
 is **no Overpass call and no Nominatim call at runtime**. The measured budget on the reference
 border, with Expansion Pack Vol. 1 off, is ~18 s, ~303 range requests, ~14.7 MB against the live
-world. Never adjust that figure by arithmetic; re-measure it. With the pack on, a world that lists
-its four curse layers adds a reader header and an R-tree walk per layer; that cost has not been
-measured, so re-measure it after the next world build rather than add to this figure.
+world. Never adjust that figure by arithmetic; re-measure it. With the pack on, the four curse
+layers add a reader header and an R-tree walk each. Measured on the 2026-12-07 world from the
+`world files:` log line, the reference border took 301 range requests and 14,538 kB with the pack
+off and 321 and 14,697 kB with it on: the pack adds 20 requests and ~160 kB.
 
 The requests run **concurrently**, in two places that must be read together: `osm/geodata.js`
 fetches its categories in parallel lanes, and every range request in the module (those, the R-tree
@@ -336,12 +337,12 @@ Things about it that are load-bearing and non-obvious:
   categories and curse layers every run already fetches. The other four read count-only layers
   built for the pack (`curse_fruit_source`, `curse_historic_structure`, `curse_post_office`,
   `curse_retail_shop`; `EXPANSION_CURSE_WORLD_LAYERS`), only with the flag on, one `try` per layer
-  after the base curse loop. A world merged before they joined the build table, the live world
-  until the next rebuild, does not list them and costs no request: Pomologist and Bargain Hunter
+  after the base curse loop. A world merged before they joined the build table (any published
+  before 2026-12-07) does not list them and costs no request: Pomologist and Bargain Hunter
   then fall back to the grocery and shop counts with the wording they had, Post Office and
   Archaeologist are listed as not measured (`geo.curseSources` says which source answered), and
   each ON run logs one warn line per missing layer. Once a world lists them an ON run adds a reader
-  header and an R-tree walk per layer, not yet measured. Hide-And-Seek-Ception is measured from the feed with no
+  header and an R-tree walk per layer: 20 range requests and ~160 kB on the reference border. Hide-And-Seek-Ception is measured from the feed with no
   map data. Needs that stay unmapped (queues, handwriting, star ratings, passers-by and cash) keep
   a null predicate and an honest note, **never an invented count**.
 - **No expansion curse is tier 1, and none is removed on an OSM zero.** The pack publishes no
@@ -448,7 +449,9 @@ forward as a record of what was checked.
 - Measured OSM budget on the reference border (live world, `rail_line` included, Expansion Pack
   Vol. 1 off): ~18 s, ~303 range requests, ~14.7 MB, at a peak of ~20 requests in flight. Requests and bytes repeat exactly
   across runs; the seconds are the network's and vary about a fifth either way. Do not adjust by
-  arithmetic.
+  arithmetic. Re-measured on the 2026-12-07 world (planet 2026-12-05): 301 range requests and
+  14,538 kB with the pack off, 321 and 14,697 kB with it on, so the pack adds 20 requests and
+  ~160 kB.
 - Parallel-range equivalence: the report payload hashes identically with and without concurrent
   range requests, on the same requests and bytes. One pre-existing wobble: the scoring stage's own
   progress labels differ run to run (the stream diverges at the first `Ordering the

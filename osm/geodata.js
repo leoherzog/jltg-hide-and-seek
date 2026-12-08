@@ -16,8 +16,9 @@
  * ~14.7 MB, ~18 s (measured 2026-08-25; the seconds are the network's and vary ~20%).
  * Never adjust these by arithmetic. With the pack on, a world that lists the pack's four
  * count-only curse layers (`EXPANSION_CURSE_WORLD_LAYERS`) adds a reader header and an
- * R-tree walk per layer; that cost has not been measured, so re-measure it after the next
- * world rebuild rather than add to these figures. Nothing here caches; the files are served `max-age=31536000`, so the
+ * R-tree walk per layer: 20 range requests and ~160 kB on the reference map (measured
+ * 2026-12-07: 321 requests and 14,697 kB on, 301 and 14,538 kB off). Re-measure it rather
+ * than add to these figures. Nothing here caches; the files are served `max-age=31536000`, so the
  * browser's HTTP cache makes a second run cheap. Every round-trip on the base path is
  * announced through `onProgress(done, total, label)`; the Expansion Pack Vol. 1
  * curse-layer reads, which happen only with the flag on, run unannounced after the curse
