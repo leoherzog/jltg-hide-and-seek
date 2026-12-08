@@ -557,9 +557,9 @@ handed to the merge, not published world objects; the upload is `world-transit.y
 ```
 
 A single pyosmium pass would have to cache every way and node in the file, the RAM wall
-that killed the monolith build. Urban rail is a small universe, ~27,000 relations
-worldwide across the six modes and ~9,000 of them non-`train`, so everything after the
-planet pass is minutes.
+that killed the monolith build. Urban rail is a small universe, ~29,000 relations
+worldwide across the six modes (29,051 on the 2026-11-30 planet) and ~9,000 of them
+non-`train`, so everything after the planet pass is minutes.
 
 **The assembly is where the work is**, and every rule is a measured property of the data
 rather than a reading of the PTv2 spec:
@@ -616,6 +616,19 @@ scalar, and `"names;lats;lons"` has a worse escaping story for a station called
 A city extract also demonstrates the extract law from the other side: 74,850 member ways
 of Berlin's regional `route=train` relations lie outside it, which is what a shard would
 suffer and a planet run does not.
+
+**On the planet**, inside `world-rebuild.yml`, five runs from 2026-09-13 to 2026-12-06:
+
+| | |
+| --- | --- |
+| route relations in → features out | 27,317 → 25,360 (2026-09-07 planet) to 29,051 → **27,120** (2026-11-30) |
+| output | 688.4 MB to **745.6 MB** |
+| job wall clock, download and probes included | **51–70 min**, most of it the one `tags-filter` pass |
+| member ways outside the extract | **0** every run |
+| reproducibility | the two runs on the 2026-11-30 planet byte-identical (`bd0847ee…`) |
+| not logged | peak RAM and peak disk |
+
+`DESIGN.md` §Phase 7 has the run-by-run table.
 
 ## Sharding, and putting the shards back together
 
@@ -830,12 +843,12 @@ signal: retries ran out, or something other than a shard failed.
 | --- | --- | --- | ---: | --- | --- |
 | `world-density-shards.yml` | fine shards (514) | batch ≤5 / ≤2 GB → 113 matrix jobs | 350 min | `shards/density/<id>/` | **proven at full scale**: 113/113 jobs, zero failures (2026-08-22) |
 | `world-feature-shards.yml` | coarse shards (87) | batch 1 → 87 matrix jobs | 360 min | `shards/feature/<id>/` | **proven at full scale**: 87/87 jobs, zero failures (2026-08-22) |
-| `world-admin.yml` | Overture admin build + probes | 1 job | 120 min | `admin/` (handoff) | dispatched, run 32591161893; failed on a GDAL driver gap, which drove the fix now in `build-admin.sh` |
-| `world-transit.yml` | global route-relation build + probes | 1 job | 350 min | `transit/` (handoff) | never dispatched; `build-transit.py` has only run against a city extract, so the planet-scale disk and wall-clock numbers in the header are arithmetic rather than measurement |
-| `world-merge.yml` | shards + admin + transit → the world | 40 layers (36 before the Vol. 1 curse layers) + N bands + 3 | 350 min max | `world/` | dispatched, run 32599689118, which published the live world |
-| `world-rebuild.yml` | shards → prune, admin, transit → merge | calls the other five, plus `prune-shards` | — | prunes `shards/` | monthly; dispatched as run 34764355451, 248/248 jobs green, before `prune-shards` and `release: latest` existed |
-| `world-canary.yml` | one ~1 GB shard, full pipeline, re-measures a runner | 1 job | 90 min | none: output is a workflow artifact | — |
-| `world-rebuild-retry.yml` | re-runs a failed rebuild's shard jobs on fresh runners; logic in `ci/rerun-failed-shards.sh` | 1 job per attempt watched | 330 min | none | added 2026-12-05; its re-run, dispatch and hand-over paths were tested against a stand-in `gh`, its decisions in `--dry-run` against real runs |
+| `world-admin.yml` | Overture admin build + probes | 1 job | 120 min | `admin/` (handoff) | dispatched, run 32591161893; failed on a GDAL driver gap, which drove the fix now in `build-admin.sh`. Run 32592175127 then passed, and it has passed in every successful rebuild since, 12–17 min each |
+| `world-transit.yml` | global route-relation build + probes | 1 job | 350 min | `transit/` (handoff) | **proven at planet scale**: five runs inside `world-rebuild.yml`, 2026-09-13 to 2026-12-06, 51–70 min each, and the two on the same planet file wrote byte-identical output (`DESIGN.md` §Phase 7). Peak RAM and peak disk are not logged |
+| `world-merge.yml` | shards + admin + transit → the world | 40 layers (36 before the Vol. 1 curse layers) + N bands + 3 | 350 min max | `world/` | dispatched, run 32599689118, which published the first world; since then it runs inside `world-rebuild.yml`, whose run 47694661277 published the live one (43 layers, 2026-12-07) |
+| `world-rebuild.yml` | shards → prune, admin, transit → merge | calls the other five, plus `prune-shards` | — | prunes `shards/` | monthly; dispatched as run 34764355451, 248/248 jobs green, before `prune-shards` and `release: latest` existed. Latest: run 47694661277 (2026-12-06), which published on its third attempt after `world-rebuild-retry.yml` re-ran the shard jobs Geofabrik refused |
+| `world-canary.yml` | one ~1 GB shard, full pipeline, re-measures a runner | 1 job | 90 min | none: output is a workflow artifact | dispatched four times, the latest run 47567372060 (2026-12-05) |
+| `world-rebuild-retry.yml` | re-runs a failed rebuild's shard jobs on fresh runners; logic in `ci/rerun-failed-shards.sh` | 1 job per attempt watched | 330 min | none | added 2026-12-05; its re-run, dispatch and hand-over paths were tested against a stand-in `gh`, its decisions in `--dry-run` against real runs. First real use on rebuild 47694661277: it re-ran the 17 refused shard jobs, then the 2 refused again, and the merge published |
 
 Shard-run evidence is in `DESIGN.md` §Phase 4 Result.
 

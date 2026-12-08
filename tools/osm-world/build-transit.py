@@ -36,15 +36,18 @@ THE PIPELINE
     ogr2ogr → transit_route.fgb (MultiLineString, SPATIAL_INDEX=YES)
 
 `tags-filter` pulls a matched relation's member ways and their nodes along with it,
-so the intermediate is self-contained. Urban rail is about 27,000 route relations
-planet-wide, so the job is minutes of work once the planet has been read.
+so the intermediate is self-contained. Urban rail is about 29,000 route relations
+planet-wide (29,051 on the 2026-11-30 planet), so the job is minutes of work once the
+planet has been read.
 
 TWO PASSES, NOT ONE. A single pass would have to cache every way and node against the
 chance that a relation later names it. Relations sort last in a PBF, so pass A learns
 the exact member id sets first and pass B keeps nothing else; peak memory is a
 function of urban rail, not of the input (Berlin: 1.85 GB peak RSS, nearly all
-pyosmium's fixed cost). If the planet ever OOM-kills pass B, hold each way's
-coordinates in an `array('d')` rather than a tuple of tuples, or run once per mode.
+pyosmium's fixed cost). On the planet pass B has held up to 1,087,928 ways and
+finished on a 16 GB runner five times; its peak is not logged. If the planet ever
+OOM-kills pass B, hold each way's coordinates in an `array('d')` rather than a tuple
+of tuples, or run once per mode.
 
 ASSEMBLY, AND WHY IT IS NOT "CONCATENATE THE MEMBER WAYS"
 --------------------------------------------------------

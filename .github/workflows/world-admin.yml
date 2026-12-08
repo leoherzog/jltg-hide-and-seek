@@ -17,8 +17,8 @@
 # Sizing (measured on kadro 16-core/31 GB; runner is 4-core/15 GB): DuckDB peak RSS
 # 6.3 GB at SIMPLIFY=0.0001, MEMORY_LIMIT 10GB with spill to $OUT/duckdb-tmp. The
 # source parquet is streamed over httpfs; disk use is ~15 GB, so no free-disk step.
-# Wall is minutes to tens of minutes on a runner. world-rebuild.yml calls it monthly
-# with `release: latest`.
+# Wall clock: 12-17 min a job over the five successful rebuilds, 2026-09-13 to
+# 2026-12-06. world-rebuild.yml calls it monthly with `release: latest`.
 #
 # Overture prunes old releases. A pinned `release` fails once pruned, and
 # build-admin.sh names what still exists; re-pin and review the probe-admin.mjs
@@ -28,7 +28,8 @@
 # R2 secrets required:
 #   R2_ACCOUNT_ID  R2_ACCESS_KEY_ID  R2_SECRET_ACCESS_KEY  R2_BUCKET
 #
-# Behaviour is unverified until dispatched.
+# Proven: run 32592175127 (2026-08-22) published after 32591161893 failed on a GDAL
+# driver gap, and every successful world-rebuild.yml run since has passed it.
 
 name: world-admin
 

@@ -8,16 +8,21 @@
 # `merge.py --transit`. Stable handoff prefix, fgb-then-sidecar-then-meta upload
 # order and probes before publish all follow world-admin.yml.
 #
-# What makes this one different: it reads the planet (~94 GB).
+# What makes this one different: it reads the planet (88.2-89.6 GB as the job logs
+# it, 2026-09 to 2026-12). Measured over five runs inside world-rebuild.yml, the last
+# 47694661277 (DESIGN.md §Phase 7, "Measured on the planet"):
 #   * build-transit.py runs `osmium tags-filter` for the six rail route types, which
 #     reads the planet twice; after that the job works on hundreds of MB.
-#   * Disk: the measured 86.2 GB envelope alone does not fit the planet, so
-#     `jlumbroso/free-disk-space` (+31 GB) is mandatory, and the gate below refuses
-#     the run by name rather than hitting ENOSPC mid-download.
-#   * RAM: pass B holds every path way's coordinates at once, a few GB at planet
-#     scale against 16 GB. build-transit.py's header says what to change if it bites.
-#   * Wall clock is unmeasured; the timeout is generous. Nothing is published until
-#     the probes pass, so a timeout costs time and no correctness.
+#   * Disk: a runner starts with 85.6-86.8 GB free, short of the planet, so
+#     `jlumbroso/free-disk-space` is mandatory. It brought every run to 112.6-115.6 GB
+#     (+26.5 to +28.8), and the gate below refuses the run by name under 100 GB rather
+#     than hitting ENOSPC mid-download. The peak is not logged.
+#   * RAM: pass B holds every path way's coordinates at once (1,087,928 ways on the
+#     2026-11-30 planet). It has fit a 16 GB runner five times; its peak is not logged.
+#     build-transit.py's header says what to change if it bites.
+#   * Wall clock: 51-70 min, most of it the tags-filter pass, so the 350-minute
+#     timeout is five times the slowest run. Nothing is published until the probes
+#     pass, so a timeout costs time and no correctness.
 #
 # Stage 0b (replication diffs) never runs here: `--no-update` is passed explicitly.
 # Applying diffs needs ~2.1× the planet in free space; a fresh download is the update.
@@ -28,8 +33,9 @@
 # R2 secrets required:
 #   R2_ACCOUNT_ID  R2_ACCESS_KEY_ID  R2_SECRET_ACCESS_KEY  R2_BUCKET
 #
-# build-transit.py was run for real against a Berlin extract; the planet-scale disk,
-# RAM and wall-clock numbers are arithmetic and unverified until dispatched.
+# Proven at planet scale: every successful world-rebuild.yml run since 34764355451
+# (2026-09-13) built, probed and published it. Two runs on the same planet file wrote
+# byte-identical output. Peak RAM and peak disk are still unmeasured.
 
 name: world-transit
 

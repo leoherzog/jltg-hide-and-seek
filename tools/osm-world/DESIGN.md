@@ -1098,27 +1098,64 @@ excluded by listing the live ones rather than negating the dead ones, because
 `railway=abandoned` alone is 434,320 ways and a negation would silently admit whatever
 value gets invented next.
 
-### What is NOT measured yet
+### Measured on the planet (2026-09-13 to 2026-12-06)
 
-- **The planet run.** `world-transit.yml`'s disk and wall-clock numbers are arithmetic on
-  measurements taken elsewhere: the canary's `86.2 GB free of 144.3 GB` plus
-  `jlumbroso/free-disk-space`'s +31 GB against a ~94 GB planet, which is why that action
-  is **mandatory** here and why the job refuses by name below 100 GB free rather than
-  discovering ENOSPC an hour into a download. The workflow has never been dispatched.
-- **The handoff is wired but unexercised.** `world-merge.yml`'s finalize job fetches
-  `$TRANSIT_PREFIX/transit_route.fgb`, verifies its sha256 sidecar, and passes
-  `--transit` to `--assemble-manifests`, mirroring the `--admin` handling. No CI merge
-  has run with it; until a transit build exists in R2, a finalize run fails loudly by
-  name at the fetch ("dispatch world-transit.yml first").
-- **RAM at planet scale.** Berlin's 1.85 GB is dominated by a fixed pyosmium cost. At
-  planet scale pass B holds every path way's coordinates in memory at once: ~1.5 M
-  distinct path ways at ~20 nodes each is a few GB of Python tuples against a 16 GB
-  runner — probably fine, unmeasured, and the first thing to look at if the job is
-  OOM-killed rather than timed out. The cheap fix is an `array('d')` per way rather than
-  a tuple of tuples; the expensive one is to shard by mode.
-- **The client budget.** The measured OSM budget on the reference border (~33 s, ~290
-  range requests, ~14.6 MB) predates `rail_line`. It must be **re-measured**, not
-  adjusted by arithmetic, before this ships.
+When this section was written, `world-transit.yml` had never been dispatched, and its
+planet-scale disk, RAM and wall-clock figures were arithmetic on measurements taken
+elsewhere: the canary's `86.2 GB free of 144.3 GB`, plus an estimated +31 GB from
+`jlumbroso/free-disk-space`, against a ~94 GB planet. It has since run five times
+inside `world-rebuild.yml`, every time on a 4-core runner that `free -g` reports as 15 GB.
+Sizes are as the job logs them, in 1024-based units; times are rounded to the minute.
+
+| | 2026-09-13 | 2026-10-05 | 2026-11-03 | 2026-12-04 | 2026-12-06 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `world-rebuild.yml` run | 34764355451 | 37310503797 | 41737628483 | 47431600282 | 47694661277 |
+| planet file | `planet-260907` | `planet-260928` | `planet-261026` | `planet-261130` | `planet-261130` |
+| planet size | 88.2 GB | 88.6 GB | 89.1 GB | 89.6 GB | 89.6 GB |
+| free at start → after cleanup | 86.1 → 112.6 GB | 86.1 → 112.9 GB | 85.6 → 113.1 GB | 86.8 → 115.6 GB | 86.8 → 115.6 GB |
+| download, md5 | 8, 5 min | 5, 4 min | 8, 4 min | 9, 4 min | 5, 4 min |
+| `osmium tags-filter` pass | 38 min | 37 min | 27 min | 29 min | 44 min |
+| assembly and write | 8 min | 13 min | 7 min | 7 min | 13 min |
+| **job wall clock** | **62 min** | **64 min** | **51 min** | **52 min** | **70 min** |
+| route relations | 27,317 | 27,532 | 27,817 | 29,051 | 29,051 |
+| path ways held by pass B | 982,297 | 986,292 | 993,399 | 1,087,928 | 1,087,928 |
+| features | 25,360 | 25,573 | 25,857 | 27,120 | 27,120 |
+| dropped: no stops, no geometry | 1,818, 139 | 1,818, 141 | 1,820, 140 | 1,793, 138 | 1,793, 138 |
+| stops > 500 m from their line | 414 | 470 | 485 | 460 | 460 |
+| member ways outside the extract | 0 | 0 | 0 | 0 | 0 |
+| output, sha256 | 688.4 MB, `88b21352c88a` | 693.4 MB, `73af7d96c87a` | 700.6 MB, `bf766a517bb4` | 745.6 MB, `bd0847ee2f6a` | 745.6 MB, `bd0847ee2f6a` |
+
+- **Disk.** A runner starts with 85.6–86.8 GB free, short of the planet, so
+  `jlumbroso/free-disk-space` stays **mandatory**: it added 26.5–28.8 GB, not the estimated
+  31, and the 100 GB gate passed by 12.6–15.6 GB every time.
+- **Wall clock.** 51–70 min against the 350-minute timeout, most of it the one
+  `tags-filter` pass. On the same planet file that pass took 29 min on 2026-12-04 and
+  44 min on 2026-12-06, so runner speed alone varies by half again; the timeout is still
+  five times the slowest run.
+- **Reproducible at planet scale.** The two December runs read the same planet file (md5
+  `397b8fec…`) and wrote byte-identical output, as Berlin's three runs did on an extract.
+- **The extract law, from the planet's side.** No member way was ever outside the file;
+  Berlin's extract was missing 74,850.
+- **The handoff.** Each rebuild's merge fetched `transit/transit_route.fgb`, checked its
+  sidecar and merged it. The live world lists `transit_route` at 781,785,672 bytes with
+  sha256 `bd0847ee2f6a…`: the 2026-12-06 build, byte for byte.
+- **The client budget** was re-measured with `rail_line` in the world: ~18 s, ~303 range
+  requests and ~14.7 MB (`AGENTS.md`), then 301 requests and 14,538 kB on the 2026-12-07
+  world. `collectGeodata` never fetches `transit_route`, so it costs that budget nothing.
+
+### Not measured on the planet
+
+- **Peak RAM.** Berlin's 1.85 GB is dominated by a fixed pyosmium cost. At planet scale
+  pass B holds every path way's coordinates in memory at once. It held 982,297 to
+  1,087,928 ways, under the ~1.5 M estimated when this was written, and the job finished
+  on a 16 GB runner five times. Nothing logs its peak resident set, so the headroom is
+  unknown. If the job is ever OOM-killed rather than timed out, look here first: the cheap
+  fix is an `array('d')` per way rather than a tuple of tuples, the expensive one is to
+  shard by mode. Measuring it needs the workflow to record the process's peak RSS, or one
+  planet run on a workstation.
+- **Peak disk.** The job logs free space before the download, never a high-water mark.
+  With the planet on disk, 23.5–25.6 GB remained, and the filtered intermediate, the
+  GeoJSONSeq and the FlatGeobuf all come out of that; none of their sizes is logged.
 
 ## Phase 8 — Expansion Pack Vol. 1 curse layers (2026-12)
 
